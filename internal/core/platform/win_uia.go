@@ -52,6 +52,7 @@ const (
 
 	uiaControlTypePropertyId           = 30003
 	uiaNamePropertyId                  = 30005
+	uiaHasKeyboardFocusPropertyId      = 30008
 	uiaIsEnabledPropertyId             = 30010
 	uiaAutomationIdPropertyId          = 30011
 	uiaValueValuePropertyId            = 30045
@@ -226,6 +227,7 @@ func (d *winDriver) ElementState(w Window, q UIAQuery) (UIAElement, error) {
 		el.Value = elemStringProp(found, uiaValueValuePropertyId)
 		el.Enabled = elemBoolProp(found, uiaIsEnabledPropertyId)
 		el.Selected = elemBoolProp(found, uiaSelectionItemIsSelectedPropertyId)
+		el.Focused = elemBoolProp(found, uiaHasKeyboardFocusPropertyId)
 		el.Toggle = elemToggleProp(found, uiaToggleStatePropertyId)
 		if b, err := elementBounds(found); err == nil {
 			el.Bounds = b

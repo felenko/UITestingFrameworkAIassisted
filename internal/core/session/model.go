@@ -21,11 +21,12 @@ type Session struct {
 
 // SessionInfo holds the app-under-test and global settings.
 type SessionInfo struct {
-	Name        string      `yaml:"name"`
-	Description string      `yaml:"description"`
-	Application Application `yaml:"application"`
-	AI          AI          `yaml:"ai"`
-	Settings    Settings    `yaml:"settings"`
+	Name        string         `yaml:"name"`
+	Description string         `yaml:"description"`
+	Application Application    `yaml:"application"`
+	Browser     *BrowserConfig `yaml:"browser"` // optional; opens a browser for web automation
+	AI          AI             `yaml:"ai"`
+	Settings    Settings       `yaml:"settings"`
 
 	// Session-level lifecycle hooks (run outside any single test case). Setup
 	// runs once after the app is ready; BeforeEach/AfterEach wrap every test
@@ -215,9 +216,21 @@ type Command struct {
 	// Deterministic assertions (assert_window | assert_element | assert_dialog).
 	// These read the UI Automation tree / window list directly — no AI cost.
 	State    string     `yaml:"state"`    // assert_element: enabled|disabled|selected|checked|unchecked
-	Equals   string     `yaml:"equals"`   // assert_element: element value (or name) must equal this
-	Contains string     `yaml:"contains"` // assert_element: element value (or name) must contain this
+	Equals   string     `yaml:"equals"`   // assert_element / assert_dom attr: expected value
+	Contains string     `yaml:"contains"` // assert_element / assert_dom: value/text must contain this
 	Buttons  StringList `yaml:"buttons"`  // assert_dialog: the dialog must expose buttons with these names
+
+	// Web / DOM commands (navigate | assert_dom | read_dom | js_exec).
+	// mouse_click and type_text also route to the browser when target.selector is set.
+	// Note: Text (above, yaml:"text") is shared with type_text and used by assert_dom
+	// as the expected innerText value.
+	URL      string `yaml:"url"`      // navigate: destination URL
+	Selector string `yaml:"selector"` // assert_dom / read_dom: CSS selector (alternative to target.selector)
+	XPath    string `yaml:"xpath"`    // assert_dom / read_dom: XPath expression
+	Value    string `yaml:"value"`    // assert_dom: .value must equal this
+	Attr     string `yaml:"attr"`     // assert_dom / read_dom: attribute name to check or read
+	Property string `yaml:"property"` // read_dom: which property to read — text | value | attr (default: text)
+	Script   string `yaml:"script"`   // js_exec: JavaScript expression or statement block
 
 	// Identity / labelling (used mostly on assert entries).
 	ID    string `yaml:"id"`

@@ -21,6 +21,8 @@ var knownActions = map[string]bool{
 	"assert_window": true, "assert_element": true, "assert_dialog": true,
 	// control flow
 	"wait_for": true, "repeat": true,
+	// web / browser
+	"navigate": true, "assert_dom": true, "read_dom": true, "js_exec": true,
 }
 
 // elementStates are the accepted values for assert_element's `state` field.
@@ -241,6 +243,40 @@ func (v *validator) checkCommand(where string, c *Command) {
 		}
 		v.checkExpect(where, c.Expect)
 
+	case "navigate":
+		if strings.TrimSpace(c.URL) == "" {
+			v.add("%s: navigate requires url", where)
+		}
+
+	case "assert_dom":
+		hasSel := strings.TrimSpace(c.Selector) != "" || strings.TrimSpace(c.XPath) != ""
+		hasTargetSel := c.Target != nil && (c.Target.Selector != "" || c.Target.XPath != "")
+		if !hasSel && !hasTargetSel {
+			v.add("%s: assert_dom requires selector or xpath", where)
+		}
+
+	case "read_dom":
+		hasSel := strings.TrimSpace(c.Selector) != "" || strings.TrimSpace(c.XPath) != ""
+		hasTargetSel := c.Target != nil && (c.Target.Selector != "" || c.Target.XPath != "")
+		if !hasSel && !hasTargetSel {
+			v.add("%s: read_dom requires selector or xpath", where)
+		}
+		if strings.TrimSpace(c.Store) == "" {
+			v.add("%s: read_dom requires store", where)
+		}
+		if c.Property != "" {
+			switch strings.ToLower(c.Property) {
+			case "text", "value", "attr", "attribute":
+			default:
+				v.add("%s: read_dom property must be text|value|attr", where)
+			}
+		}
+
+	case "js_exec":
+		if strings.TrimSpace(c.Script) == "" {
+			v.add("%s: js_exec requires script", where)
+		}
+
 	case "wait_for":
 		if c.WaitCondition == nil || c.WaitCondition.IsZero() {
 			v.add("%s: wait_for requires a condition", where)
@@ -280,8 +316,11 @@ func (v *validator) checkCommand(where string, c *Command) {
 // it must declare at least one rung, and any AI rung needs a valid expect.
 func (v *validator) checkCondition(where string, c *Condition) {
 	if c.IsZero() {
-		v.add("%s: a condition needs at least one of window|process_running|process_stopped|file_exists|file_not_exists|changed|stable|uia|question", where)
+		v.add("%s: a condition needs at least one of window|process_running|process_stopped|file_exists|file_not_exists|changed|stable|uia|dom|url|page_ready|question", where)
 		return
+	}
+	if c.DOM != nil && c.DOM.Selector == "" && c.DOM.XPath == "" {
+		v.add("%s.dom: selector or xpath is required", where)
 	}
 	if c.Question != "" {
 		v.checkExpect(where, c.Expect)

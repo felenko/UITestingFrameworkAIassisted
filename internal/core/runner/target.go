@@ -76,6 +76,18 @@ func (r *Runner) findWindow(t *session.Target) (platform.Window, error) {
 		return nil, err
 	}
 	if pid != 0 {
+		// The app may host its UI across more than one process (e.g. a login
+		// process handing off to a separate main-shell process after auth), so
+		// the window we want can now be owned by a PID we haven't seen yet.
+		// Retry the same query without the PID filter before giving up on it.
+		gq := r.windowQuery(t)
+		gq.PID = 0
+		if gw, gerr := r.drv.FindWindow(gq); gerr == nil {
+			newPID := r.drv.WindowPID(gw)
+			r.logf("warn", "window %s not found for pid %d; matched %q owned by pid %d", t.Describe(), pid, gw.Title(), newPID)
+			r.uiPID = newPID
+			return gw, nil
+		}
 		if aw, aerr := r.drv.FindWindowByPID(pid); aerr == nil {
 			r.logf("warn", "window %s not found; using app window %q", t.Describe(), aw.Title())
 			return aw, nil

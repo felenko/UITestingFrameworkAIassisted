@@ -69,6 +69,7 @@ type UIAElement struct {
 	Value    string      // ValuePattern value (edit / combo box text)
 	Enabled  bool        // IsEnabled
 	Selected bool        // SelectionItem.IsSelected
+	Focused  bool        // HasKeyboardFocus
 	Toggle   ToggleState // checkbox / toggle state (ToggleNone if not a toggle)
 	Bounds   Bounds
 }

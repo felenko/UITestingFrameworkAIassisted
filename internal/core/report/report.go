@@ -56,8 +56,16 @@ type stepsArgs struct {
 	Steps []result.Step
 }
 
+// overrideArgs bundles a ManualOverride with the root view so the "override"
+// sub-template can resolve its evidence screenshots via Root.Img.
+type overrideArgs struct {
+	Root *view
+	MO   *result.ManualOverride
+}
+
 var funcs = template.FuncMap{
 	"args": func(root *view, steps []result.Step) stepsArgs { return stepsArgs{Root: root, Steps: steps} },
+	"ov":   func(root *view, mo *result.ManualOverride) overrideArgs { return overrideArgs{Root: root, MO: mo} },
 	"ts":   func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
 	"dur":  formatDuration,
 }
@@ -96,20 +104,45 @@ func WriteAll(outDir string, res *result.Results, embed bool) (string, error) {
 		}
 	}
 
-	tmpl, err := template.New("report.html.tmpl").Funcs(funcs).ParseFS(assets, "assets/report.html.tmpl")
-	if err != nil {
-		return "", err
-	}
 	reportPath := filepath.Join(outDir, "report.html")
-	f, err := os.Create(reportPath)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	if err := tmpl.Execute(f, v); err != nil {
+	if err := renderTo(reportPath, v); err != nil {
 		return "", err
 	}
 	return reportPath, nil
+}
+
+// WritePackaged renders res as a single self-contained HTML file at destPath
+// — CSS, JS, and every referenced screenshot inlined — without touching
+// sourceOutDir or writing results.json/summary.txt/assets alongside it. Used
+// to export/share one portable file, as opposed to WriteAll's outDir bundle.
+// sourceOutDir is where the (non-inlined) screenshots referenced by res
+// currently live on disk, so they can be read and embedded.
+func WritePackaged(destPath, sourceOutDir string, res *result.Results) (string, error) {
+	v := &view{Results: res, Embed: true, Generated: time.Now().Local().Format("2006-01-02 15:04:05")}
+	css, _ := assets.ReadFile("assets/report.css")
+	js, _ := assets.ReadFile("assets/report.js")
+	v.InlineCSS = template.CSS(css)
+	v.InlineJS = template.JS(js)
+	v.imgData = embedImages(sourceOutDir, res)
+
+	if err := renderTo(destPath, v); err != nil {
+		return "", err
+	}
+	return destPath, nil
+}
+
+// renderTo executes the report template with v into a new file at path.
+func renderTo(path string, v *view) error {
+	tmpl, err := template.New("report.html.tmpl").Funcs(funcs).ParseFS(assets, "assets/report.html.tmpl")
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return tmpl.Execute(f, v)
 }
 
 func writeJSON(outDir string, res *result.Results) error {
@@ -152,9 +185,19 @@ func embedImages(outDir string, res *result.Results) map[string]template.URL {
 				}
 			}
 		}
+		if c.ManualOverride != nil {
+			for _, sh := range c.ManualOverride.Screenshots {
+				add(sh)
+			}
+		}
 		for _, a := range c.Validation.Assert {
 			add(a.Expected.Image)
 			add(a.Actual.Image)
+			if a.ManualOverride != nil {
+				for _, sh := range a.ManualOverride.Screenshots {
+					add(sh)
+				}
+			}
 		}
 	}
 	return out

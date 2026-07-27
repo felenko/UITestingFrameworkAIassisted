@@ -66,6 +66,12 @@ func (a *app) serve() (string, error) {
 	mux.HandleFunc("/new-session/start", a.guarded(a.handleNewSessionStart))
 	mux.HandleFunc("/new-session/save", a.guarded(a.handleNewSessionSave))
 	mux.HandleFunc("/new-session/discard", a.guarded(a.handleNewSessionDiscard))
+	// Review Results endpoints.
+	mux.HandleFunc("/review/open", a.guarded(a.handleReviewOpen))
+	mux.HandleFunc("/review/current", a.guarded(a.handleReviewCurrent))
+	mux.HandleFunc("/review/override", a.guarded(a.handleReviewOverride))
+	mux.HandleFunc("/review/screenshot", a.guarded(a.handleReviewScreenshot))
+	mux.HandleFunc("/review/package", a.guarded(a.handleReviewPackage))
 	mux.HandleFunc("/art/", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		base := a.outDir
@@ -75,6 +81,24 @@ func (a *app) serve() (string, error) {
 			return
 		}
 		rel := strings.TrimPrefix(r.URL.Path, "/art/")
+		clean := filepath.Clean(filepath.FromSlash(rel))
+		if strings.HasPrefix(clean, "..") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(base, clean))
+	})
+	// /reviewart/ mirrors /art/ but is rooted at reviewOutDir, which may differ
+	// from the active run's outDir (e.g. an externally opened report).
+	mux.HandleFunc("/reviewart/", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		base := a.reviewOutDir
+		a.mu.Unlock()
+		if base == "" {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, "/reviewart/")
 		clean := filepath.Clean(filepath.FromSlash(rel))
 		if strings.HasPrefix(clean, "..") {
 			http.Error(w, "forbidden", http.StatusForbidden)

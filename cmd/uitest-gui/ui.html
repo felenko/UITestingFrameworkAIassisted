@@ -178,14 +178,58 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
 .live-log-card{flex:0 0 auto}
 .live-feed-card{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 #feed{flex:1 1 auto;min-height:0;overflow-y:auto}
+/* Tab bar */
+.tabbar{display:flex;gap:4px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:3px}
+.tabbar button{border-radius:7px;padding:8px 16px;font-size:13px;border:0;background:transparent;color:var(--muted);font-weight:600;cursor:pointer}
+.tabbar button.active{background:var(--accent);color:#06121f}
+.tabbar button:disabled{opacity:.35;cursor:not-allowed}
+/* Review Results */
+.rv-case{background:var(--panel);border:1px solid var(--border);border-radius:12px;margin-bottom:14px;overflow:hidden}
+.rv-case-head{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;user-select:none}
+.rv-case-head:hover{background:var(--panel2)}
+.rv-arrow{transition:transform .15s;color:var(--muted)}
+.rv-case.open .rv-arrow{transform:rotate(90deg)}
+.rv-case-id{color:var(--muted);font-variant-numeric:tabular-nums}
+.rv-case-name{font-weight:600;flex:1}
+.rv-case-dur{color:var(--muted);font-size:12px}
+.rv-case-body{padding:0 16px 16px;display:none}
+.rv-case.open .rv-case-body{display:block}
+.rv-desc{color:var(--muted);margin:6px 0 12px}
+.rv-section-title{font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin:14px 0 8px}
+.chip.manual{background:rgba(74,158,255,.18);color:var(--accent)}
+.chip.retested{background:rgba(198,120,221,.18);color:var(--debug)}
+.rv-assert{background:var(--panel2);border:1px solid var(--border);border-radius:10px;margin:10px 0;overflow:hidden}
+.rv-assert.failed{border-color:var(--fail)}
+.rv-assert.error{border-color:var(--error)}
+.rv-assert-head{padding:10px 14px;border-bottom:1px solid var(--border)}
+.rv-compare{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.rv-pane{padding:10px 14px}
+.rv-pane:first-child{border-right:1px solid var(--border)}
+.rv-pane h5{margin:0 0 6px;font-size:10px;text-transform:uppercase;color:var(--muted)}
+.rv-pane img{width:100%;border:1px solid var(--border);border-radius:6px;cursor:zoom-in;background:#000}
+.rv-src-badge{font-size:10px;padding:2px 7px;border-radius:999px;border:1px solid var(--border);color:var(--muted);margin-left:6px}
+.rv-missing{color:var(--muted);font-style:italic;padding:20px;text-align:center;border:1px dashed var(--border);border-radius:6px}
+.rv-retest{background:rgba(74,158,255,.05);border-top:1px solid var(--border);padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+.rv-retest-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.rv-retest textarea{width:100%;min-height:56px;font:inherit;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px}
+.rv-paste-input{width:240px}
+.rv-shots{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.rv-shots img{height:70px;border:1px solid var(--border);border-radius:6px;cursor:zoom-in}
+.rv-lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);display:none;align-items:center;justify-content:center;z-index:200;cursor:zoom-out}
+.rv-lightbox.show{display:flex}
+.rv-lightbox img{max-width:95vw;max-height:95vh;border-radius:8px}
 </style>
 </head>
 <body>
 <div class="topbar">
   <span class="logo">▣ uitest</span>
   <h1 id="title">UI Testing Framework</h1>
+  <div class="tabbar" id="tabbar">
+    <button class="tab active" id="tabPicker" onclick="selectTab('picker')">Setup Session</button>
+    <button class="tab" id="tabSession" onclick="selectTab('session')" disabled>Session Details</button>
+    <button class="tab" id="tabReview" onclick="selectTab('review')">Review Results</button>
+  </div>
   <button class="ghost" id="btnLive" onclick="show('live')" style="display:none">→ Live run</button>
-  <button class="ghost" id="btnBack" onclick="navBack()" style="display:none">← New session</button>
 </div>
 
 <div class="wrap">
@@ -339,6 +383,28 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
     </div>
   </section>
 
+  <!-- REVIEW -->
+  <section id="review" class="hidden">
+    <div class="card" id="reviewEmpty">
+      <h2 style="margin-top:0">Review Results</h2>
+      <p class="muted">Open a past run's <code>results.json</code> to review it, mark cases (or individual assertions) as manually retested, override a verdict, add notes, or attach evidence screenshots. The original automated result is always kept alongside the override.</p>
+      <button onclick="reviewOpenDialog()">Open a report…</button>
+    </div>
+    <div id="reviewContent" class="hidden">
+      <div class="card">
+        <div class="row">
+          <span id="reviewBanner"></span>
+          <h2 id="reviewName" style="margin:0;flex:1"></h2>
+          <button class="ghost" onclick="reviewPackage()" title="Export as one self-contained HTML file (screenshots/CSS/JS inlined)">📦 Package as single file…</button>
+          <button class="ghost" onclick="reviewOpenDialog()">Open different report…</button>
+        </div>
+        <div class="muted" id="reviewMeta" style="margin:6px 0"></div>
+        <div class="counts" id="reviewCounts"></div>
+      </div>
+      <div id="reviewList"></div>
+    </div>
+  </section>
+
 </div>
 
 <!-- Debug detach attach-back pill (shown when panel is popped out to browser) -->
@@ -385,6 +451,7 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
 let totalCases=0, done=0, pass=0, fail=0, err=0;
 let runActive=false, runPaused=false;
 let currentSection='picker';
+let sessionLoaded=false;
 let debugMode=false;
 let debugDetached=false;
 let aiErrCount=0;
@@ -394,16 +461,27 @@ let _debugPanelWindow=null;
 
 function show(id){
   currentSection=id;
-  for(const s of ['picker','overview','live'])document.getElementById(s).classList.toggle('hidden',s!==id);
-  const bb=document.getElementById('btnBack');
-  bb.style.display=(id==='picker')?'none':'inline-block';
-  bb.disabled=runActive;
-  bb.textContent=(id==='live'||runActive)?'← Session':'← New session';
-  document.getElementById('btnLive').style.display=(runActive&&id!=='live')?'inline-block':'none';
+  for(const s of ['picker','overview','live','review'])document.getElementById(s).classList.toggle('hidden',s!==id);
+  updateTabBar();
   updateOvBanner();
+  if(id==='review')refreshReviewTab();
 }
-function showPicker(){show('picker');}
-function navBack(){if(runActive||currentSection==='live'){show('overview');}else{show('picker');}}
+// selectTab is the tab bar's click handler. The "Session Details" tab covers
+// both the loaded-session view and the live-run view (they're one tab, not
+// two) — it opens whichever of the two is currently relevant.
+function selectTab(tab){
+  if(tab==='picker'){show('picker');return;}
+  if(tab==='session'){if(!sessionLoaded)return;show(runActive?'live':'overview');return;}
+  if(tab==='review'){show('review');return;}
+}
+function updateTabBar(){
+  const map={picker:'picker',overview:'session',live:'session',review:'review'};
+  const active=map[currentSection];
+  document.getElementById('tabPicker').classList.toggle('active',active==='picker');
+  document.getElementById('tabSession').classList.toggle('active',active==='session');
+  document.getElementById('tabReview').classList.toggle('active',active==='review');
+  document.getElementById('tabSession').disabled=!sessionLoaded;
+}
 
 async function browse(){try{const p=await window.pickSession();if(p){document.getElementById('pathInput').value=p;loadPath();}}catch(e){}}
 function loadPath(){const p=document.getElementById('pathInput').value.trim();if(p)doLoad(p);}
@@ -436,6 +514,7 @@ async function doLoad(path){
     renderNode(buildTree(s.cases), tree);
     updateSelCount();updateFolderStates();
     collapseAll(true); // always start fully collapsed
+    sessionLoaded=true;
     show('overview');
   }catch(e){errEl.textContent='Validation failed:\n'+(e&&e.message?e.message:e);}
 }
@@ -619,7 +698,7 @@ function startRunWith(cases){
   // Reset detach state so the inline inspector works on every fresh run.
   debugDetached=false;
   document.getElementById('debug-detach-bar').classList.add('hidden');
-  show('live'); // also calls updateOvBanner and disables btnBack
+  show('live'); // also calls updateOvBanner and updateTabBar
   setPause(true);
   runQueue=runIds.slice();
   // Only the active case is "running"; the rest wait as "pending".
@@ -710,8 +789,6 @@ window.uitestRunCrashed=function(){
   if(runWatchdog)clearTimeout(runWatchdog);
   runActive=false; runPaused=false;
   document.getElementById('liveBanner').innerHTML='<span class="banner fail">● RUN CRASHED</span>';
-  document.getElementById('btnLive').style.display='none';
-  const bb=document.getElementById('btnBack');bb.disabled=false;bb.textContent='← New session';
   setPause(false);
   setCancel(false);
   updateOvBanner();
@@ -724,8 +801,6 @@ window.uitestRunFailed=function(msg){
     if(caseStatus[id]==='pending'){delete caseStatus[id];setOverviewStatus(id,'');}
   });
   runActive=false; runPaused=false;
-  document.getElementById('btnLive').style.display='none';
-  const bb2=document.getElementById('btnBack');bb2.disabled=false;bb2.textContent='← New session';
   setPause(false);
   setCancel(false);
   updateOvBanner();
@@ -846,7 +921,13 @@ window.uitestEvent=function(e){
 window.uitestReport=function(reportPath,outDir,live){
   document.getElementById('btnReport').disabled=false;
   document.getElementById('btnFolder').disabled=false;
-  if(!live)logline('report: '+reportPath);
+  if(!live){
+    logline('report: '+reportPath);
+    // The finished run's results are now the active review target — refresh
+    // in the background so the Review Results tab is ready without the user
+    // having to explicitly open the report.
+    fetchReviewCurrent(true);
+  }
 };
 
 function addAssert(e){
@@ -885,8 +966,6 @@ function finishRun(status){
   if(debugDetached){debugDetached=false;document.getElementById('debug-detach-bar').classList.add('hidden');}
   hideStepInspector();
   setPause(false);
-  document.getElementById('btnLive').style.display='none';
-  const bb3=document.getElementById('btnBack');bb3.disabled=false;bb3.textContent='← New session';
   setCancel(false);
   updateOvBanner();
   let banner;
@@ -903,6 +982,7 @@ function logline(s){const l=document.getElementById('log');l.textContent+=s+'\n'
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
 function updateOvBanner(){
+  document.getElementById('btnLive').style.display=(runActive&&currentSection!=='live')?'inline-block':'none';
   const b=document.getElementById('ovRunBanner');if(!b)return;
   const chip=document.getElementById('ovRunChip');
   const rb=document.getElementById('btnOvResume');
@@ -1383,6 +1463,258 @@ async function saveProvider(){
     const orig=btn.textContent;btn.textContent='✓ Saved';setTimeout(()=>{btn.textContent=orig;},2000);
   }catch(e){logline('save provider failed: '+(e.message||e));}
 }
+
+// --- Review Results ---------------------------------------------------
+// reviewData mirrors result.Results (internal/core/result/result.go) as sent
+// by /review/current and /review/open. rvOpenOverrides remembers which cases
+// the user has manually expanded/collapsed, so a save (which re-fetches and
+// re-renders) doesn't collapse a panel the user is actively editing.
+let reviewData=null;
+let rvOpenOverrides={};
+
+function refreshReviewTab(){fetchReviewCurrent(true);}
+
+async function fetchReviewCurrent(silent){
+  try{
+    const r=await fetch('/review/current');
+    const j=await r.json().catch(()=>({}));
+    reviewData=j.results||null;
+    renderReview();
+  }catch(e){if(!silent)showToast('Review refresh failed: '+(e.message||e),4000);}
+}
+
+async function reviewOpenDialog(){
+  try{
+    const p=await window.pickResults();
+    if(!p)return;
+    const r=await fetch('/review/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    reviewData=j;
+    rvOpenOverrides={};
+    renderReview();
+    showToast('Report opened');
+  }catch(e){showToast('Open report failed: '+(e.message||e),4000);}
+}
+
+// reviewPackage exports the currently open report as one self-contained
+// HTML file (screenshots/CSS/JS inlined) at a user-chosen location —
+// separate from the multi-file report.html/assets/screenshots bundle in the
+// run's output folder, for sharing as a single portable file.
+async function reviewPackage(){
+  if(!reviewData){showToast('Open a report first');return;}
+  const safe=(reviewData.session||'report').replace(/[^a-zA-Z0-9_-]/g,'_')||'report';
+  let savePath='';
+  try{
+    if(typeof window.savePackagedReport==='function')savePath=await window.savePackagedReport(safe+'-packaged.html');
+  }catch(e){showToast('Package failed: '+(e.message||e),4000);return;}
+  if(!savePath){return;} // user cancelled the dialog
+  try{
+    const r=await fetch('/review/package',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:savePath})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    showToast('Packaged: '+savePath);
+  }catch(e){showToast('Package failed: '+(e.message||e),4000);}
+}
+
+function effStatus(o){return (o.manualOverride&&o.manualOverride.status)?o.manualOverride.status:o.status;}
+function imgUrl(rel){return rel?('/reviewart/'+rel):'';}
+
+function renderReview(){
+  const has=!!(reviewData&&reviewData.cases);
+  document.getElementById('reviewEmpty').classList.toggle('hidden',has);
+  document.getElementById('reviewContent').classList.toggle('hidden',!has);
+  if(!has)return;
+  const d=reviewData, s=d.summary||{};
+  document.getElementById('reviewName').textContent=d.session||'';
+  document.getElementById('reviewBanner').innerHTML=
+    ((s.failed||0)>0||(s.errors||0)>0)?'<span class="banner fail">● FAIL</span>':'<span class="banner pass">● PASS</span>';
+  document.getElementById('reviewMeta').textContent=
+    `App: ${d.application||''} · AI: ${d.provider||''}${d.finishedAt?(' · Finished: '+new Date(d.finishedAt).toLocaleString()):''}`;
+  document.getElementById('reviewCounts').innerHTML=
+    `<div class="count"><b>${s.total||0}</b><small>total</small></div>`+
+    `<div class="count passed"><b>${s.passed||0}</b><small>passed</small></div>`+
+    `<div class="count failed"><b>${s.failed||0}</b><small>failed</small></div>`+
+    `<div class="count errors"><b>${s.errors||0}</b><small>errors</small></div>`+
+    `<div class="count"><b>${s.skipped||0}</b><small>skipped</small></div>`;
+  const list=document.getElementById('reviewList');
+  list.innerHTML='';
+  for(const c of (d.cases||[]))list.appendChild(renderReviewCase(c));
+}
+
+function isCaseOpen(c,eff){
+  if(Object.prototype.hasOwnProperty.call(rvOpenOverrides,c.id))return rvOpenOverrides[c.id];
+  return eff!=='passed';
+}
+
+function renderReviewCase(c){
+  const eff=effStatus(c);
+  const mo=c.manualOverride;
+  const el=document.createElement('div');
+  el.className='rv-case'+(isCaseOpen(c,eff)?' open':'');
+  const head=document.createElement('div');head.className='rv-case-head';
+  head.innerHTML=`<span class="rv-arrow">▶</span>`+
+    `<span class="chip ${eff}">${eff}</span>`+
+    (mo&&mo.status?`<span class="chip manual" title="automated result: ${esc(c.status)}">manual</span>`:'')+
+    (mo&&mo.retested?`<span class="chip retested">retested</span>`:'')+
+    `<span class="rv-case-id">${esc(c.id)}</span>`+
+    `<span class="rv-case-name">${esc(c.name)}${(c.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</span>`+
+    `<span class="rv-case-dur">${c.durationMs||0}ms</span>`;
+  head.addEventListener('click',()=>{rvOpenOverrides[c.id]=el.classList.toggle('open');});
+  el.appendChild(head);
+
+  const body=document.createElement('div');body.className='rv-case-body';
+  if(c.description){const dd=document.createElement('div');dd.className='rv-desc';dd.textContent=c.description;body.appendChild(dd);}
+  if(c.error){const de=document.createElement('div');de.style.cssText='color:var(--fail);font-size:12px;margin-bottom:8px';de.textContent=c.error;body.appendChild(de);}
+  body.appendChild(renderRetestPanel(c.id,'',mo,c.status));
+
+  const vHead=document.createElement('div');vHead.className='rv-section-title';
+  vHead.textContent='Validation'+((c.validation&&c.validation.human)?(' — '+c.validation.human):'');
+  body.appendChild(vHead);
+  for(const a of (c.validation&&c.validation.assert)||[])body.appendChild(renderReviewAssert(c.id,a));
+
+  el.appendChild(body);
+  return el;
+}
+
+function renderReviewAssert(caseId,a){
+  const eff=(a.manualOverride&&a.manualOverride.status)?a.manualOverride.status:a.status;
+  const mo=a.manualOverride;
+  const d=document.createElement('div');d.className='rv-assert '+eff;
+  const head=document.createElement('div');head.className='rv-assert-head';
+  head.innerHTML=`<span class="chip ${eff}">${eff}</span> `+
+    (mo&&mo.status?`<span class="chip manual" title="automated result: ${esc(a.status)}">manual</span> `:'')+
+    (mo&&mo.retested?`<span class="chip retested">retested</span> `:'')+
+    (a.human?`<b style="margin-left:4px">${esc(a.human)}</b>`:'')+
+    `<div class="assert-q" style="margin:6px 0 2px">Q: ${esc(a.question||'')} <span class="muted">— expect: ${esc(a.expect||'')}</span></div>`+
+    `<div style="font-size:13px">AI (${esc(a.provider||'')}): ${a.rawAnswer?('“'+esc(a.rawAnswer)+'”'):'<i>no answer</i>'} <b>→ verdict: ${a.verdict}</b></div>`+
+    (a.error?`<div style="color:var(--fail);font-size:12px;margin-top:4px">${esc(a.error)}</div>`:'');
+  d.appendChild(head);
+
+  const cmp=document.createElement('div');cmp.className='rv-compare';
+  cmp.innerHTML=
+    `<div class="rv-pane"><h5>expected <span class="rv-src-badge">${esc((a.expected&&a.expected.source)||'')}</span></h5>`+
+      ((a.expected&&a.expected.image)?`<img src="${imgUrl(a.expected.image)}">`:'<div class="rv-missing">screenshot missing</div>')+
+    `</div>`+
+    `<div class="rv-pane"><h5>actual</h5>`+
+      ((a.actual&&a.actual.image)?`<img src="${imgUrl(a.actual.image)}">`:'<div class="rv-missing">screenshot missing</div>')+
+    `</div>`;
+  d.appendChild(cmp);
+
+  d.appendChild(renderRetestPanel(caseId,a.id,mo,a.status));
+  return d;
+}
+
+// renderRetestPanel is shared between case-level (assertId='') and
+// assert-level overrides — both use the identical ManualOverride shape.
+function renderRetestPanel(caseId,assertId,mo,autoStatus){
+  const panel=document.createElement('div');panel.className='rv-retest';
+  const retested=!!(mo&&mo.retested);
+  const overridden=!!(mo&&mo.status);
+
+  const row1=document.createElement('div');row1.className='rv-retest-row';
+  const lbl=document.createElement('label');lbl.style.cssText='display:flex;align-items:center;gap:6px';
+  const cb=document.createElement('input');cb.type='checkbox';cb.checked=retested;
+  cb.addEventListener('change',()=>rvPostOverride({caseId,assertId,retested:cb.checked}));
+  lbl.appendChild(cb);lbl.appendChild(document.createTextNode('Manually retested'));
+  row1.appendChild(lbl);
+
+  const ovBtn=document.createElement('button');
+  if(overridden){
+    ovBtn.className='ghost';
+    ovBtn.textContent='Clear override (was '+autoStatus+')';
+    ovBtn.onclick=()=>rvPostOverride({caseId,assertId,clear:true});
+  }else{
+    ovBtn.textContent='Override → Passed';
+    ovBtn.onclick=()=>rvPostOverride({caseId,assertId,status:'passed',retested:true});
+  }
+  row1.appendChild(ovBtn);
+
+  if(mo&&mo.by){
+    const who=document.createElement('span');who.className='muted';who.style.fontSize='12px';
+    who.textContent='by '+mo.by+(mo.at?(' · '+new Date(mo.at).toLocaleString()):'');
+    row1.appendChild(who);
+  }
+  panel.appendChild(row1);
+
+  const notesEl=document.createElement('textarea');
+  notesEl.placeholder='Notes from manual retest…';
+  notesEl.value=(mo&&mo.notes)||'';
+  notesEl.addEventListener('change',()=>rvPostOverride({caseId,assertId,notes:notesEl.value}));
+  panel.appendChild(notesEl);
+
+  const evRow=document.createElement('div');evRow.className='rv-retest-row';
+  const browseBtn=document.createElement('button');browseBtn.className='ghost';browseBtn.textContent='📁 Browse…';
+  browseBtn.onclick=()=>rvBrowseEvidence(caseId,assertId);
+  const captureBtn=document.createElement('button');captureBtn.className='ghost';captureBtn.textContent='📷 Capture screen';
+  captureBtn.onclick=()=>rvCaptureEvidence(caseId,assertId);
+  const pasteInput=document.createElement('input');pasteInput.type='text';pasteInput.className='rv-paste-input';
+  pasteInput.placeholder='Click here, then Ctrl+V to paste a screenshot';pasteInput.readOnly=true;
+  pasteInput.addEventListener('paste',ev=>{
+    const items=(ev.clipboardData&&ev.clipboardData.items)||[];
+    let imgItem=null;
+    for(const it of items){if(it.type&&it.type.startsWith('image/')){imgItem=it;break;}}
+    if(!imgItem){showToast('Clipboard has no image');return;}
+    ev.preventDefault();
+    const blob=imgItem.getAsFile();
+    const reader=new FileReader();
+    reader.onload=()=>rvPostScreenshot(caseId,assertId,'clipboard',reader.result);
+    reader.readAsDataURL(blob);
+  });
+  evRow.appendChild(browseBtn);evRow.appendChild(captureBtn);evRow.appendChild(pasteInput);
+  panel.appendChild(evRow);
+
+  const shots=(mo&&mo.screenshots)||[];
+  if(shots.length){
+    const shotsEl=document.createElement('div');shotsEl.className='rv-shots';
+    shots.forEach(sp=>{const img=document.createElement('img');img.src=imgUrl(sp);shotsEl.appendChild(img);});
+    panel.appendChild(shotsEl);
+  }
+  return panel;
+}
+
+async function rvPostOverride(opts){
+  try{
+    const r=await fetch('/review/override',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(opts)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    await fetchReviewCurrent(true);
+    showToast('Saved');
+  }catch(e){showToast('Save failed: '+(e.message||e),4000);}
+}
+
+async function rvBrowseEvidence(caseId,assertId){
+  try{
+    const p=await window.pickEvidenceImage();
+    if(!p)return;
+    await rvPostScreenshot(caseId,assertId,'path',p);
+  }catch(e){showToast('Attach failed: '+(e.message||e),4000);}
+}
+async function rvCaptureEvidence(caseId,assertId){
+  await rvPostScreenshot(caseId,assertId,'capture','');
+}
+async function rvPostScreenshot(caseId,assertId,source,data){
+  try{
+    const r=await fetch('/review/screenshot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({caseId,assertId,source,data})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    await fetchReviewCurrent(true);
+    showToast('Evidence attached');
+  }catch(e){showToast('Attach failed: '+(e.message||e),4000);}
+}
+
+// Lightbox for review screenshots (mirrors internal/core/report/assets/report.js).
+(function(){
+  const lb=document.createElement('div');lb.className='rv-lightbox';
+  const lbImg=document.createElement('img');lb.appendChild(lbImg);
+  document.body.appendChild(lb);
+  lb.addEventListener('click',()=>lb.classList.remove('show'));
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')lb.classList.remove('show');});
+  document.addEventListener('click',e=>{
+    const img=e.target.closest('.rv-pane img,.rv-shots img');
+    if(img){lbImg.src=img.src;lb.classList.add('show');}
+  });
+})();
 
 (function bootSessionFromURL(){
   function boot(){

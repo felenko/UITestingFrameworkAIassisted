@@ -10,9 +10,9 @@ import (
 )
 
 var (
-	comdlg32              = windows.NewLazySystemDLL("comdlg32.dll")
-	procGetOpenFileNameW  = comdlg32.NewProc("GetOpenFileNameW")
-	procGetSaveFileNameW  = comdlg32.NewProc("GetSaveFileNameW")
+	comdlg32             = windows.NewLazySystemDLL("comdlg32.dll")
+	procGetOpenFileNameW = comdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW = comdlg32.NewProc("GetSaveFileNameW")
 )
 
 // openFilenameW mirrors Win32 OPENFILENAMEW.
@@ -50,15 +50,32 @@ const (
 
 // openFileDialog shows a native "Open" dialog filtered to YAML files.
 func openFileDialog() (string, error) {
+	return openFileDialogFiltered("Open Test Session", "Test sessions (*.yaml;*.yml)", "*.yaml;*.yml")
+}
+
+// openResultsDialog shows a native "Open" dialog filtered to results.json files.
+func openResultsDialog() (string, error) {
+	return openFileDialogFiltered("Open Test Results", "Result files (results.json)", "results.json;*.json")
+}
+
+// openImageDialog shows a native "Open" dialog filtered to image files, for
+// attaching manual-retest evidence screenshots.
+func openImageDialog() (string, error) {
+	return openFileDialogFiltered("Attach Screenshot", "Images (*.png;*.jpg;*.jpeg)", "*.png;*.jpg;*.jpeg")
+}
+
+// openFileDialogFiltered shows a native "Open" dialog with a single custom
+// filter (plus an "All files" fallback entry).
+func openFileDialogFiltered(title, filterLabel, filterPattern string) (string, error) {
 	buf := make([]uint16, 4096)
-	// Filter: "Test sessions\0*.yaml;*.yml\0All files\0*.*\0\0"
-	filter := utf16z("Test sessions (*.yaml;*.yml)")
-	filter = append(filter, utf16z("*.yaml;*.yml")...)
+	// Filter: "<label>\0<pattern>\0All files\0*.*\0\0"
+	filter := utf16z(filterLabel)
+	filter = append(filter, utf16z(filterPattern)...)
 	filter = append(filter, utf16z("All files (*.*)")...)
 	filter = append(filter, utf16z("*.*")...)
 	filter = append(filter, 0) // double-null terminator
 
-	title, _ := syscall.UTF16PtrFromString("Open Test Session")
+	titlePtr, _ := syscall.UTF16PtrFromString(title)
 
 	ofn := openFilenameW{
 		lStructSize:  uint32(unsafe.Sizeof(openFilenameW{})),
@@ -66,7 +83,7 @@ func openFileDialog() (string, error) {
 		nFilterIndex: 1,
 		lpstrFile:    &buf[0],
 		nMaxFile:     uint32(len(buf)),
-		lpstrTitle:   title,
+		lpstrTitle:   titlePtr,
 		flags:        ofnFileMustExist | ofnPathMustExist | ofnExplorer,
 	}
 
@@ -81,19 +98,33 @@ func openFileDialog() (string, error) {
 // saveFileDialog shows a native "Save As" dialog filtered to YAML files.
 // defaultName pre-fills the filename field (base name only, e.g. "session.yaml").
 func saveFileDialog(defaultName string) (string, error) {
+	return saveFileDialogFiltered("Save Test Session As", defaultName, "Test sessions (*.yaml;*.yml)", "*.yaml;*.yml", "yaml")
+}
+
+// savePackagedReportDialog shows a native "Save As" dialog filtered to a
+// single HTML file, for exporting the Review Results report as one
+// self-contained, shareable file (screenshots/CSS/JS all inlined).
+func savePackagedReportDialog(defaultName string) (string, error) {
+	return saveFileDialogFiltered("Save Packaged Report", defaultName, "HTML report (*.html)", "*.html", "html")
+}
+
+// saveFileDialogFiltered shows a native "Save As" dialog with a single
+// custom filter (plus an "All files" fallback entry) and a default
+// extension. defaultName pre-fills the filename field (base name only).
+func saveFileDialogFiltered(title, defaultName, filterLabel, filterPattern, defExt string) (string, error) {
 	buf := make([]uint16, 4096)
 	if defaultName != "" {
 		dn := utf16FromString(defaultName)
 		copy(buf, dn)
 	}
-	filter := utf16z("Test sessions (*.yaml;*.yml)")
-	filter = append(filter, utf16z("*.yaml;*.yml")...)
+	filter := utf16z(filterLabel)
+	filter = append(filter, utf16z(filterPattern)...)
 	filter = append(filter, utf16z("All files (*.*)")...)
 	filter = append(filter, utf16z("*.*")...)
 	filter = append(filter, 0) // double-null terminator
 
-	title, _ := syscall.UTF16PtrFromString("Save Test Session As")
-	defExt, _ := syscall.UTF16PtrFromString("yaml")
+	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	defExtPtr, _ := syscall.UTF16PtrFromString(defExt)
 
 	const ofnOverwritePrompt = 0x00000002
 	ofn := openFilenameW{
@@ -102,8 +133,8 @@ func saveFileDialog(defaultName string) (string, error) {
 		nFilterIndex: 1,
 		lpstrFile:    &buf[0],
 		nMaxFile:     uint32(len(buf)),
-		lpstrTitle:   title,
-		lpstrDefExt:  defExt,
+		lpstrTitle:   titlePtr,
+		lpstrDefExt:  defExtPtr,
 		flags:        ofnExplorer | ofnOverwritePrompt,
 	}
 

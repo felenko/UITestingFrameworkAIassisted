@@ -64,6 +64,12 @@ type Target struct {
 	// wrong window. Useful for best-effort hooks that must no-op when the target
 	// window genuinely does not exist yet.
 	Exact bool `yaml:"exact"`
+
+	// Web / DOM form: { selector } or { xpath }.
+	// Used by mouse_click and type_text to route to the browser driver instead
+	// of the desktop Win32 driver.
+	Selector string `yaml:"selector"` // CSS selector
+	XPath    string `yaml:"xpath"`    // XPath expression
 }
 
 // targetAlias avoids infinite recursion in UnmarshalYAML.
@@ -94,7 +100,13 @@ func (t *Target) IsZero() bool {
 		return true
 	}
 	return !t.Screen && t.X == nil && t.Y == nil && t.Window == "" &&
-		t.Process == "" && t.Class == "" && t.Rect == nil
+		t.Process == "" && t.Class == "" && t.Rect == nil &&
+		t.Selector == "" && t.XPath == ""
+}
+
+// IsWebSelector reports whether this target addresses a DOM element.
+func (t *Target) IsWebSelector() bool {
+	return t != nil && (t.Selector != "" || t.XPath != "")
 }
 
 // Describe returns a short human label for logs/reports.
@@ -104,6 +116,10 @@ func (t *Target) Describe() string {
 		return "screen"
 	case t.Screen:
 		return "screen"
+	case t.Selector != "":
+		return fmt.Sprintf("selector(%q)", t.Selector)
+	case t.XPath != "":
+		return fmt.Sprintf("xpath(%q)", t.XPath)
 	case t.IsPoint():
 		return fmt.Sprintf("point(%d,%d)", *t.X, *t.Y)
 	case t.Rect != nil:
@@ -148,6 +164,24 @@ type UIACondition struct {
 	Value    string `yaml:"value"` // element value must equal this
 }
 
+// BrowserConfig controls how the browser is launched for web automation.
+type BrowserConfig struct {
+	Type       string `yaml:"type"`       // chrome | edge (default: chrome)
+	Headless   bool   `yaml:"headless"`   // true = no visible window; default false (headed)
+	Executable string `yaml:"executable"` // optional explicit path to the browser binary
+}
+
+// DOMCondition is a DOM-based condition rung used in wait_for/repeat while|until.
+// All non-empty sub-fields must hold.
+type DOMCondition struct {
+	Selector string `yaml:"selector"` // CSS selector
+	XPath    string `yaml:"xpath"`    // XPath expression (alternative to selector)
+	Exists   *bool  `yaml:"exists"`   // true = must be in DOM, false = must not be in DOM
+	Text     string `yaml:"text"`     // innerText must equal (trimmed)
+	Contains string `yaml:"contains"` // innerText must contain
+	Value    string `yaml:"value"`    // .value must equal (inputs)
+}
+
 // Condition is a cost-ordered, ladder-aware check used by `waitBefore`,
 // `verify`, `wait.forAI`, `wait_for`, `repeat while/until`, and
 // `readyWhen.forAI`. All present rungs must hold; the runner evaluates the
@@ -163,6 +197,11 @@ type Condition struct {
 	Changed        bool          `yaml:"changed"`         // the target region must have changed since acting
 	Stable         bool          `yaml:"stable"`          // the target region must be visually settled
 	UIA            *UIACondition `yaml:"uia"`             // a UIA element state (Phase 2)
+
+	// Web / DOM rungs (require an active browser session).
+	DOM       *DOMCondition `yaml:"dom"`        // a DOM element must match
+	URL       string        `yaml:"url"`        // current page URL must start with this
+	PageReady bool          `yaml:"page_ready"` // document.readyState must be "complete"
 
 	// Rich rung (AI vision).
 	Question string `yaml:"question"`
@@ -181,7 +220,8 @@ func (c *Condition) IsZero() bool {
 	}
 	return c.Window == nil && !c.Changed && !c.Stable && c.UIA == nil && c.Question == "" &&
 		c.ProcessRunning == "" && c.ProcessStopped == "" &&
-		c.FileExists == "" && c.FileNotExists == ""
+		c.FileExists == "" && c.FileNotExists == "" &&
+		c.DOM == nil && c.URL == "" && !c.PageReady
 }
 
 // ForAI is the AI polling/extraction sub-spec used by `wait.forAI` and

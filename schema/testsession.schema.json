@@ -72,6 +72,21 @@
         "path"
       ]
     },
+    "BrowserConfig": {
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "headless": {
+          "type": "boolean"
+        },
+        "executable": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Command": {
       "allOf": [
         {
@@ -262,11 +277,13 @@
           "enum": [
             "assert_ai",
             "assert_dialog",
+            "assert_dom",
             "assert_element",
             "assert_window",
             "close_popup",
             "close_window",
             "focus_window",
+            "js_exec",
             "key_down",
             "key_press",
             "key_up",
@@ -278,11 +295,15 @@
             "mouse_scroll",
             "mouse_up",
             "move_window",
+            "navigate",
+            "read_dom",
             "read_text_ai",
+            "repeat",
             "resize_window",
             "screenshot",
             "type_text",
-            "wait"
+            "wait",
+            "wait_for"
           ],
           "description": "The command to perform."
         },
@@ -415,6 +436,27 @@
           "$ref": "#/$defs/StringList",
           "description": "assert_dialog: button names the dialog must expose (e.g. [Yes, No] or [Save, Cancel])."
         },
+        "url": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "xpath": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "attr": {
+          "type": "string"
+        },
+        "property": {
+          "type": "string"
+        },
+        "script": {
+          "type": "string"
+        },
         "id": {
           "type": "string"
         },
@@ -527,6 +569,15 @@
           "$ref": "#/$defs/UIACondition",
           "description": "A UI Automation element must be in the given state."
         },
+        "dom": {
+          "$ref": "#/$defs/DOMCondition"
+        },
+        "url": {
+          "type": "string"
+        },
+        "page_ready": {
+          "type": "boolean"
+        },
         "question": {
           "type": "string",
           "description": "Ask the AI engine this yes/no question (most expensive rung)."
@@ -551,6 +602,30 @@
         "timeout": {
           "$ref": "#/$defs/Duration",
           "description": "Maximum time to wait for the condition to hold."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DOMCondition": {
+      "properties": {
+        "selector": {
+          "type": "string"
+        },
+        "xpath": {
+          "type": "string"
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "contains": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
@@ -646,6 +721,9 @@
           "$ref": "#/$defs/Application",
           "description": "The application under test (required)."
         },
+        "browser": {
+          "$ref": "#/$defs/BrowserConfig"
+        },
         "ai": {
           "$ref": "#/$defs/AI",
           "description": "AI assertion-engine configuration."
@@ -684,10 +762,7 @@
         }
       },
       "additionalProperties": false,
-      "type": "object",
-      "required": [
-        "application"
-      ]
+      "type": "object"
     },
     "Settings": {
       "properties": {
@@ -872,6 +947,12 @@
             "exact": {
               "type": "boolean",
               "description": "Require the matched window to belong to the app under test; reject foreign title/class collisions with no app-window fallback (the action errors instead of acting on the wrong window)."
+            },
+            "selector": {
+              "type": "string"
+            },
+            "xpath": {
+              "type": "string"
             }
           },
           "additionalProperties": false,

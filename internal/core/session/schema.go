@@ -286,7 +286,8 @@ func (Session) JSONSchemaExtend(s *jsonschema.Schema) {
 }
 
 func (SessionInfo) JSONSchemaExtend(s *jsonschema.Schema) {
-	s.Required = []string{"application"}
+	// application is present in the schema but not required — sessions that
+	// interact with existing windows (monitors, web-only sessions) may omit it.
 }
 
 func (SessionInfo) GetFieldDocString(field string) string {

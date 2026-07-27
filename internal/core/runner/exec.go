@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/felenko/uitest/internal/core/ai"
+	"github.com/felenko/uitest/internal/core/browser"
 	"github.com/felenko/uitest/internal/core/event"
 	"github.com/felenko/uitest/internal/core/result"
 	"github.com/felenko/uitest/internal/core/session"
@@ -49,6 +51,13 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 		}
 		return r.drv.MouseMove(p)
 	case "mouse_click":
+		if cmd.Target.IsWebSelector() {
+			brw, err := r.ensureBrowser()
+			if err != nil {
+				return err
+			}
+			return brw.Click(ctx, browser.Selector{CSS: r.bag.Expand(cmd.Target.Selector), XPath: r.bag.Expand(cmd.Target.XPath)})
+		}
 		p, err := r.resolvePoint(cmd.Target)
 		if err != nil {
 			return err
@@ -89,6 +98,13 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 
 	// --- keyboard ---
 	case "type_text":
+		if cmd.Target.IsWebSelector() {
+			brw, err := r.ensureBrowser()
+			if err != nil {
+				return err
+			}
+			return brw.Fill(ctx, browser.Selector{CSS: r.bag.Expand(cmd.Target.Selector), XPath: r.bag.Expand(cmd.Target.XPath)}, r.bag.Expand(cmd.Text))
+		}
 		// SendInput delivers keystrokes asynchronously; pace them a little so
 		// fast apps don't drop characters, and let the queue drain afterwards.
 		perChar := time.Duration(cmd.PerCharDelayMs) * time.Millisecond
@@ -280,9 +296,136 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 		}
 		return nil
 
+	// --- web / browser ---
+	case "navigate":
+		brw, err := r.ensureBrowser()
+		if err != nil {
+			return err
+		}
+		return brw.Navigate(ctx, r.bag.Expand(cmd.URL))
+
+	case "assert_dom":
+		brw, err := r.ensureBrowser()
+		if err != nil {
+			return err
+		}
+		return r.assertDOM(ctx, brw, cmd)
+
+	case "read_dom":
+		brw, err := r.ensureBrowser()
+		if err != nil {
+			return err
+		}
+		return r.readDOM(ctx, brw, cmd)
+
+	case "js_exec":
+		brw, err := r.ensureBrowser()
+		if err != nil {
+			return err
+		}
+		result, err := brw.Eval(ctx, r.bag.Expand(cmd.Script))
+		if err != nil {
+			return err
+		}
+		if cmd.Store != "" {
+			r.bag.Set(cmd.Store, result)
+			r.logf("info", "js_exec stored %s=%q", cmd.Store, result)
+		}
+		return nil
+
 	default:
 		return fmt.Errorf("unsupported action %q", cmd.Action)
 	}
+}
+
+// domSel resolves the effective browser.Selector for a web command, preferring
+// the command-level selector/xpath fields over target.selector/target.xpath.
+func (r *Runner) domSel(cmd *session.Command) browser.Selector {
+	css := r.bag.Expand(cmd.Selector)
+	xp := r.bag.Expand(cmd.XPath)
+	if css == "" && xp == "" && cmd.Target != nil {
+		css = r.bag.Expand(cmd.Target.Selector)
+		xp = r.bag.Expand(cmd.Target.XPath)
+	}
+	return browser.Selector{CSS: css, XPath: xp}
+}
+
+// assertDOM implements the assert_dom command.
+func (r *Runner) assertDOM(ctx context.Context, brw browser.Driver, cmd *session.Command) error {
+	sel := r.domSel(cmd)
+	exists, err := brw.Exists(ctx, sel)
+	if err != nil {
+		return fmt.Errorf("assert_dom: %w", err)
+	}
+	wantExists := normalizeExpect(cmd.Expect) != "no"
+	if !exists {
+		if wantExists {
+			return fmt.Errorf("assert_dom: element %q not found in DOM", sel.String())
+		}
+		return nil // wanted absence — done
+	}
+	if !wantExists {
+		return fmt.Errorf("assert_dom: element %q exists but expected it to be absent", sel.String())
+	}
+
+	// innerText equality / contains.
+	if cmd.Text != "" || cmd.Contains != "" {
+		text, err := brw.Text(ctx, sel)
+		if err != nil {
+			return fmt.Errorf("assert_dom text: %w", err)
+		}
+		if cmd.Text != "" && strings.TrimSpace(text) != strings.TrimSpace(r.bag.Expand(cmd.Text)) {
+			return fmt.Errorf("assert_dom: text %q != expected %q", text, cmd.Text)
+		}
+		if cmd.Contains != "" && !strings.Contains(text, r.bag.Expand(cmd.Contains)) {
+			return fmt.Errorf("assert_dom: text %q does not contain %q", text, cmd.Contains)
+		}
+	}
+
+	// Input .value equality.
+	if cmd.Value != "" {
+		val, err := brw.Value(ctx, sel)
+		if err != nil {
+			return fmt.Errorf("assert_dom value: %w", err)
+		}
+		if val != r.bag.Expand(cmd.Value) {
+			return fmt.Errorf("assert_dom: value %q != expected %q", val, cmd.Value)
+		}
+	}
+
+	// Attribute equality (attr + equals).
+	if cmd.Attr != "" && cmd.Equals != "" {
+		attrVal, err := brw.Attribute(ctx, sel, r.bag.Expand(cmd.Attr))
+		if err != nil {
+			return fmt.Errorf("assert_dom attr: %w", err)
+		}
+		if attrVal != r.bag.Expand(cmd.Equals) {
+			return fmt.Errorf("assert_dom: attr[%s]=%q != expected %q", cmd.Attr, attrVal, cmd.Equals)
+		}
+	}
+
+	return nil
+}
+
+// readDOM implements the read_dom command.
+func (r *Runner) readDOM(ctx context.Context, brw browser.Driver, cmd *session.Command) error {
+	sel := r.domSel(cmd)
+	var value string
+	var err error
+	switch strings.ToLower(cmd.Property) {
+	case "value":
+		value, err = brw.Value(ctx, sel)
+	case "attr", "attribute":
+		value, err = brw.Attribute(ctx, sel, r.bag.Expand(cmd.Attr))
+	default: // "text" is the default
+		value, err = brw.Text(ctx, sel)
+	}
+	if err != nil {
+		return fmt.Errorf("read_dom: %w", err)
+	}
+	r.bag.Set(cmd.Store, value)
+	r.logf("info", "read_dom stored %s=%q", cmd.Store, value)
+	return nil
 }
 
 func (r *Runner) launchMidTest(ctx context.Context, cmd *session.Command) error {

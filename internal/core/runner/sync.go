@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/felenko/uitest/internal/core/ai"
+	"github.com/felenko/uitest/internal/core/browser"
 	"github.com/felenko/uitest/internal/core/platform"
 	"github.com/felenko/uitest/internal/core/result"
 	"github.com/felenko/uitest/internal/core/session"
@@ -30,6 +31,18 @@ func isActuation(action string) bool {
 		"type_text", "key_press", "key_down", "key_up",
 		"focus_window", "close_window", "move_window", "resize_window":
 		return true
+	}
+	return false
+}
+
+// isWebActuation reports whether a command targets the browser driver rather
+// than the Win32 desktop. These commands bypass the desktop settlement loop.
+func isWebActuation(cmd *session.Command) bool {
+	switch cmd.Action {
+	case "navigate", "assert_dom", "read_dom", "js_exec":
+		return true
+	case "mouse_click", "type_text":
+		return cmd.Target.IsWebSelector()
 	}
 	return false
 }
@@ -199,7 +212,7 @@ func (r *Runner) settleInterval() time.Duration {
 // exhaustion. Non-actuation commands run directly. It returns the number of
 // action attempts and any AI diagnosis for the result record.
 func (r *Runner) runCommand(ctx context.Context, cmd *session.Command, sr *result.Step, caseID string) (attempts int, diagnosis string, err error) {
-	if !isActuation(cmd.Action) {
+	if !isActuation(cmd.Action) || isWebActuation(cmd) {
 		return 1, "", r.executeCommand(ctx, cmd, sr, caseID)
 	}
 	// Phase 2/3: resolve a UIA element (`uia:`) or an AI-located element
@@ -465,6 +478,62 @@ func (r *Runner) pointRungs(ctx context.Context, cond *session.Condition, target
 			if val != r.bag.Expand(cond.UIA.Value) {
 				return false, nil
 			}
+		}
+	}
+	if cond.DOM != nil {
+		brw, berr := r.ensureBrowser()
+		if berr != nil {
+			return false, nil // browser not available; condition can't be evaluated
+		}
+		sel := browser.Selector{CSS: cond.DOM.Selector, XPath: cond.DOM.XPath}
+		exists, berr := brw.Exists(ctx, sel)
+		if berr != nil {
+			return false, nil
+		}
+		if cond.DOM.Exists != nil {
+			if exists != *cond.DOM.Exists {
+				return false, nil
+			}
+		} else if !exists {
+			return false, nil
+		}
+		if exists && cond.DOM.Text != "" {
+			text, berr := brw.Text(ctx, sel)
+			if berr != nil || strings.TrimSpace(text) != strings.TrimSpace(cond.DOM.Text) {
+				return false, nil
+			}
+		}
+		if exists && cond.DOM.Contains != "" {
+			text, berr := brw.Text(ctx, sel)
+			if berr != nil || !strings.Contains(text, cond.DOM.Contains) {
+				return false, nil
+			}
+		}
+		if exists && cond.DOM.Value != "" {
+			val, berr := brw.Value(ctx, sel)
+			if berr != nil || val != cond.DOM.Value {
+				return false, nil
+			}
+		}
+	}
+	if cond.URL != "" {
+		brw, berr := r.ensureBrowser()
+		if berr != nil {
+			return false, nil
+		}
+		u, berr := brw.CurrentURL(ctx)
+		if berr != nil || (!strings.HasPrefix(u, cond.URL) && u != cond.URL) {
+			return false, nil
+		}
+	}
+	if cond.PageReady {
+		brw, berr := r.ensureBrowser()
+		if berr != nil {
+			return false, nil
+		}
+		ready, berr := brw.PageReady(ctx)
+		if berr != nil || !ready {
+			return false, nil
 		}
 	}
 	if cond.Changed && before != nil {

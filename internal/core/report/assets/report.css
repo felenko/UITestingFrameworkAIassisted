@@ -48,6 +48,11 @@ a { color: var(--accent); }
 .chip.failed { background: rgba(231,76,60,.15); color: var(--fail); }
 .chip.error { background: rgba(230,126,34,.15); color: var(--error); }
 .chip.skipped { background: rgba(127,140,141,.15); color: var(--skip); }
+.chip.manual { background: rgba(74,158,255,.18); color: var(--accent); }
+.chip.retested { background: rgba(198,120,221,.18); color: #c678dd; }
+.override { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(74,158,255,.05); border: 1px dashed var(--border); font-size: 13px; }
+.override-row { display: flex; gap: 12px; font-size: 12px; }
+.override-notes { margin-top: 6px; white-space: pre-wrap; }
 .case-id { color: var(--muted); font-variant-numeric: tabular-nums; }
 .case-name { font-weight: 600; flex: 1; }
 .case-dur { color: var(--muted); font-size: 12px; }

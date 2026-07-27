@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/felenko/uitest/internal/core/ai"
+	"github.com/felenko/uitest/internal/core/browser"
 	"github.com/felenko/uitest/internal/core/platform"
 	"github.com/felenko/uitest/internal/core/session"
 )
@@ -122,10 +123,38 @@ func (r *Runner) readyWindowQuery(wm *session.WindowMatch) platform.WindowQuery 
 	return q
 }
 
+// ensureBrowser returns the browser driver, opening one on first call.
+func (r *Runner) ensureBrowser() (browser.Driver, error) {
+	if r.brw != nil {
+		return r.brw, nil
+	}
+	cfg := browser.Config{Type: "chrome"}
+	if bc := r.sess.Session.Browser; bc != nil {
+		cfg.Type = bc.Type
+		cfg.Headless = bc.Headless
+		cfg.Executable = bc.Executable
+	}
+	if cfg.Type == "" {
+		cfg.Type = "chrome"
+	}
+	r.logf("info", "opening browser (%s, headless=%v)", cfg.Type, cfg.Headless)
+	brw, err := browser.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	r.brw = brw
+	return r.brw, nil
+}
+
 // shutdownApp tears the app down per session.application.shutdown.
 func (r *Runner) shutdownApp() {
 	// Release any topmost pins first so a window left open isn't stuck on top.
 	r.restoreTopmost()
+	// Close the browser if one was opened during the session.
+	if r.brw != nil {
+		r.brw.Close()
+		r.brw = nil
+	}
 	if r.app == nil {
 		return
 	}

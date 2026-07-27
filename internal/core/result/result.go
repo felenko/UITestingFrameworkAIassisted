@@ -52,18 +52,30 @@ type Summary struct {
 
 // Case is one test case result.
 type Case struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description,omitempty"`
-	Tags        []string   `json:"tags,omitempty"`
-	Status      Status     `json:"status"`
-	DurationMs  int64      `json:"durationMs"`
-	Setup       []Step     `json:"setup,omitempty"`
-	Steps       []Step     `json:"steps"`
-	Validation  Validation `json:"validation"`
-	Teardown    []Step     `json:"teardown,omitempty"`
-	Cleanup     []Step     `json:"cleanup,omitempty"`
-	Error       string     `json:"error,omitempty"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description,omitempty"`
+	Tags           []string        `json:"tags,omitempty"`
+	Status         Status          `json:"status"`
+	DurationMs     int64           `json:"durationMs"`
+	Setup          []Step          `json:"setup,omitempty"`
+	Steps          []Step          `json:"steps"`
+	Validation     Validation      `json:"validation"`
+	Teardown       []Step          `json:"teardown,omitempty"`
+	Cleanup        []Step          `json:"cleanup,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	ManualOverride *ManualOverride `json:"manualOverride,omitempty"`
+}
+
+// EffectiveStatus is the manually overridden status if one was recorded,
+// otherwise the automated Status. Value receiver (not pointer) so it can be
+// called directly on the non-addressable Case values produced by a
+// {{range .Cases}} in report.html.tmpl.
+func (c Case) EffectiveStatus() Status {
+	if c.ManualOverride != nil && c.ManualOverride.Status != "" {
+		return c.ManualOverride.Status
+	}
+	return c.Status
 }
 
 // Step is one step result (act phase).
@@ -85,8 +97,8 @@ type Machine struct {
 	Status     Status `json:"status"`
 	DurationMs int64  `json:"durationMs"`
 	Error      string `json:"error,omitempty"`
-	Attempts   int    `json:"attempts,omitempty"`   // action attempts made (1 = first try worked)
-	Diagnosis  string `json:"diagnosis,omitempty"`  // AI diagnosis captured after exhausted retries
+	Attempts   int    `json:"attempts,omitempty"`  // action attempts made (1 = first try worked)
+	Diagnosis  string `json:"diagnosis,omitempty"` // AI diagnosis captured after exhausted retries
 }
 
 // Validation is the check phase result.
@@ -98,21 +110,44 @@ type Validation struct {
 
 // Assert is one assertion result. Always carries Expected + Actual.
 type Assert struct {
-	ID        string   `json:"id"`
-	Human     string   `json:"human,omitempty"`
-	Action    string   `json:"action"`
-	Question  string   `json:"question"`
-	Expect    string   `json:"expect"`
-	Provider  string   `json:"provider"`
-	Model     string   `json:"model,omitempty"`
-	RawAnswer string   `json:"rawAnswer"`
-	Verdict   bool     `json:"verdict"`
-	Status    Status   `json:"status"`
-	Error     string   `json:"error,omitempty"`
-	Samples   int      `json:"samples,omitempty"`
-	Retries   int      `json:"retries,omitempty"`
-	Expected  Expected `json:"expected"`
-	Actual    Actual   `json:"actual"`
+	ID             string          `json:"id"`
+	Human          string          `json:"human,omitempty"`
+	Action         string          `json:"action"`
+	Question       string          `json:"question"`
+	Expect         string          `json:"expect"`
+	Provider       string          `json:"provider"`
+	Model          string          `json:"model,omitempty"`
+	RawAnswer      string          `json:"rawAnswer"`
+	Verdict        bool            `json:"verdict"`
+	Status         Status          `json:"status"`
+	Error          string          `json:"error,omitempty"`
+	Samples        int             `json:"samples,omitempty"`
+	Retries        int             `json:"retries,omitempty"`
+	Expected       Expected        `json:"expected"`
+	Actual         Actual          `json:"actual"`
+	ManualOverride *ManualOverride `json:"manualOverride,omitempty"`
+}
+
+// EffectiveStatus is the manually overridden status if one was recorded,
+// otherwise the automated Status. Value receiver — see Case.EffectiveStatus.
+func (a Assert) EffectiveStatus() Status {
+	if a.ManualOverride != nil && a.ManualOverride.Status != "" {
+		return a.ManualOverride.Status
+	}
+	return a.Status
+}
+
+// ManualOverride is a human-entered annotation layered on top of an automated
+// Case/Assert result (docs/05 §"Review Results"). The automated fields are
+// left untouched — this is additive audit trail, not a correction, so the
+// original AI/UIA verdict always stays in the record.
+type ManualOverride struct {
+	Retested    bool      `json:"retested,omitempty"`
+	Status      Status    `json:"status,omitempty"` // overridden verdict; empty = annotation only, no verdict change
+	By          string    `json:"by,omitempty"`
+	At          time.Time `json:"at,omitempty"`
+	Notes       string    `json:"notes,omitempty"`
+	Screenshots []string  `json:"screenshots,omitempty"`
 }
 
 // Expected is the "what should be" image and its provenance.
@@ -125,4 +160,24 @@ type Expected struct {
 type Actual struct {
 	Image      string    `json:"image"`
 	CapturedAt time.Time `json:"capturedAt"`
+}
+
+// RecomputeSummary rebuilds res.Summary from each case's effective status
+// (automated, or manually overridden). Call after loading a persisted
+// results.json and applying/clearing a ManualOverride, so the rollup counts
+// stay honest.
+func RecomputeSummary(res *Results) {
+	res.Summary = Summary{Total: len(res.Cases)}
+	for _, c := range res.Cases {
+		switch c.EffectiveStatus() {
+		case StatusPassed:
+			res.Summary.Passed++
+		case StatusFailed:
+			res.Summary.Failed++
+		case StatusError:
+			res.Summary.Errors++
+		case StatusSkipped:
+			res.Summary.Skipped++
+		}
+	}
 }

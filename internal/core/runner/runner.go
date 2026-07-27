@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/felenko/uitest/internal/core/ai"
+	"github.com/felenko/uitest/internal/core/browser"
 	"github.com/felenko/uitest/internal/core/event"
 	"github.com/felenko/uitest/internal/core/locator"
 	"github.com/felenko/uitest/internal/core/platform"
@@ -57,12 +58,12 @@ type Options struct {
 	Provider      string   // AI provider override
 	Filter        string   // glob over case id/tags
 	IDs           []string // explicit set of case ids to run (takes precedence over Filter)
-	FailFast      *bool   // override session failFast
-	DryRun        bool    // validate + plan only
-	Headed        bool    // interactive desktop expected
-	TimeoutScale  float64 // multiply all timeouts
-	NoAppLaunch   bool    // attach instead of launching
-	Frontend      string  // "cli" | "gui"
+	FailFast      *bool    // override session failFast
+	DryRun        bool     // validate + plan only
+	Headed        bool     // interactive desktop expected
+	TimeoutScale  float64  // multiply all timeouts
+	NoAppLaunch   bool     // attach instead of launching
+	Frontend      string   // "cli" | "gui"
 	RunnerVersion string
 
 	// BeforeEachCase, if non-nil, is called between cases. Return a non-nil error to abort the run.
@@ -114,6 +115,8 @@ type Runner struct {
 	currentWindow platform.Window
 	inputWatcher  platform.InputWatcher
 	topmostForced map[uintptr]forcedWindow // windows we forced topmost, keyed by handle
+
+	brw browser.Driver // lazily opened; nil until the first web command
 
 	provider      string
 	model         string
@@ -319,9 +322,9 @@ func (r *Runner) finishRun(results *result.Results, code int) *result.Results {
 		status = "cancelled"
 	}
 	r.bus.Publish(event.Event{
-		Type:    event.RunFinished,
-		Status:  status,
-		Total:   results.Summary.Total,
+		Type:   event.RunFinished,
+		Status: status,
+		Total:  results.Summary.Total,
 	})
 	return results
 }
@@ -381,19 +384,7 @@ func (r *Runner) Driver() platform.Driver { return r.drv }
 
 func (r *Runner) computeSummary(res *result.Results) {
 	res.UnverifiedBaselines = r.usedCandidate
-	res.Summary.Total = len(res.Cases)
-	for _, c := range res.Cases {
-		switch c.Status {
-		case result.StatusPassed:
-			res.Summary.Passed++
-		case result.StatusFailed:
-			res.Summary.Failed++
-		case result.StatusError:
-			res.Summary.Errors++
-		case result.StatusSkipped:
-			res.Summary.Skipped++
-		}
-	}
+	result.RecomputeSummary(res)
 }
 
 func overallStatus(res *result.Results) result.Status {

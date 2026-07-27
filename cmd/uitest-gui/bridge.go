@@ -37,11 +37,20 @@ type app struct {
 	reportPath  string
 	cancel      context.CancelFunc
 	running     bool
-	runGen      int // bumped each startRun; only the latest goroutine clears running
+	runGen      int             // bumped each startRun; only the latest goroutine clears running
 	lastResults *result.Results // last partial results flushed to disk (crash backstop)
 	buf         eventBuffer
-	debug       *debugCtrl      // non-nil when a debug-mode run is active
+	debug       *debugCtrl       // non-nil when a debug-mode run is active
 	newSessRec  *newSessRecorder // non-nil while recording a new session
+
+	// Review Results state: independent of sessionPath/outDir/reportPath above
+	// so reviewing/annotating a report can never be confused with (or clobber)
+	// the state of an active run. Populated either when a run finishes or via
+	// an explicit "open existing report" action.
+	reviewResults    *result.Results
+	reviewOutDir     string // directory holding reviewResults' screenshots/report.html
+	reviewSourcePath string // the results.json path itself, for re-save
+	reviewShotSeq    int    // monotonic counter for manually attached evidence filenames
 
 	pauseMu sync.Mutex
 	paused  bool
@@ -71,15 +80,15 @@ type debugCtrl struct {
 
 	mu                sync.Mutex
 	verdictCh         chan runner.StepVerdict // non-nil while paused at a command
-	recorder          platform.InputRecorder // non-nil during recording
+	recorder          platform.InputRecorder  // non-nil during recording
 	readerDone        chan struct{}           // closed when reader goroutine exits
 	capturedActions   []platform.RecordedAction
 	skipRemainingCmds bool // set by Re-record/Delete; cleared at step boundary
 
 	// Breakpoint / run-mode state.
-	runMode     string            // "step" = pause every cmd; "run" = run to next breakpoint
-	breakpoints map[string]bool   // key: bpKey(caseID, stepIdx, cmdIdx)
-	caseSteps   []session.Step    // all steps of the current case (for multi-step view)
+	runMode     string          // "step" = pause every cmd; "run" = run to next breakpoint
+	breakpoints map[string]bool // key: bpKey(caseID, stepIdx, cmdIdx)
+	caseSteps   []session.Step  // all steps of the current case (for multi-step view)
 
 	curCaseID  string
 	curStepIdx int
@@ -336,8 +345,8 @@ func (ctrl *debugCtrl) stopRecording(discard bool) error {
 		return fmt.Errorf("not currently recording")
 	}
 
-	rec.Stop()        // pump+process finish; out is closed
-	<-readerDone      // reader goroutine collected all actions
+	rec.Stop()   // pump+process finish; out is closed
+	<-readerDone // reader goroutine collected all actions
 
 	ctrl.mu.Lock()
 	actions := make([]platform.RecordedAction, len(ctrl.capturedActions))
@@ -1128,16 +1137,19 @@ func (a *app) isRunning() bool {
 // bind exposes Go functions to the UI.
 func (a *app) bind() {
 	for name, fn := range map[string]any{
-		"pickSession":   a.pickSession,
-		"savePath":      a.savePathDialog,
-		"loadSession":   a.loadSession,
-		"startRun":      a.startRun,
-		"cancelRun":     a.cancelRun,
-		"pauseRun":      a.pauseRun,
-		"resumeRun":     a.resumeRun,
-		"openReport":    a.openReport,
-		"openOutputDir": a.openOutputDir,
-		"openURL":       a.openURL,
+		"pickSession":        a.pickSession,
+		"pickResults":        a.pickResults,
+		"pickEvidenceImage":  a.pickEvidenceImage,
+		"savePath":           a.savePathDialog,
+		"savePackagedReport": a.savePackagedReportDialog,
+		"loadSession":        a.loadSession,
+		"startRun":           a.startRun,
+		"cancelRun":          a.cancelRun,
+		"pauseRun":           a.pauseRun,
+		"resumeRun":          a.resumeRun,
+		"openReport":         a.openReport,
+		"openOutputDir":      a.openOutputDir,
+		"openURL":            a.openURL,
 	} {
 		if err := a.w.Bind(name, fn); err != nil {
 			a.debugLog(fmt.Sprintf("bind %s failed: %v", name, err))
@@ -1162,10 +1174,31 @@ func (a *app) pickSession() (path string, err error) {
 	return openFileDialog()
 }
 
+// pickResults opens a native open-file dialog filtered to results.json files.
+func (a *app) pickResults() (path string, err error) {
+	defer a.recoverToError("pickResults", &err)
+	return openResultsDialog()
+}
+
+// pickEvidenceImage opens a native open-file dialog filtered to image files,
+// for attaching manual-retest evidence screenshots.
+func (a *app) pickEvidenceImage() (path string, err error) {
+	defer a.recoverToError("pickEvidenceImage", &err)
+	return openImageDialog()
+}
+
 // savePathDialog opens a native save-as dialog and returns the chosen path.
 func (a *app) savePathDialog(defaultName string) (path string, err error) {
 	defer a.recoverToError("savePath", &err)
 	return saveFileDialog(defaultName)
+}
+
+// savePackagedReportDialog opens a native save-as dialog filtered to a
+// single HTML file, for exporting the Review Results report as one
+// self-contained, shareable file.
+func (a *app) savePackagedReportDialog(defaultName string) (path string, err error) {
+	defer a.recoverToError("savePackagedReport", &err)
+	return savePackagedReportDialog(defaultName)
 }
 
 // sessionSummary is sent to the UI after a successful load.
@@ -1517,6 +1550,10 @@ func (a *app) runAsync(path, optsJSON string, gen int) {
 			a.mu.Lock()
 			if a.runGen == gen {
 				a.reportPath = rp
+				a.reviewResults = results
+				a.reviewOutDir = r.OutDir()
+				a.reviewSourcePath = filepath.Join(r.OutDir(), "results.json")
+				a.reviewShotSeq = 0
 			}
 			a.mu.Unlock()
 			if a.runGen == gen {
@@ -1651,6 +1688,14 @@ func (a *app) flushCrashReport(gen int, reason string) {
 	if rp, werr := report.WriteAll(outDir, res, false); werr != nil {
 		a.debugLog("crash report write failed: " + werr.Error())
 	} else {
+		a.mu.Lock()
+		if a.runGen == gen {
+			a.reviewResults = res
+			a.reviewOutDir = outDir
+			a.reviewSourcePath = filepath.Join(outDir, "results.json")
+			a.reviewShotSeq = 0
+		}
+		a.mu.Unlock()
 		a.debugLog("crash report written after panic (" + reason + "): " + rp)
 		a.mu.Lock()
 		if a.runGen == gen {

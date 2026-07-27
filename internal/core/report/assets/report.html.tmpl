@@ -35,10 +35,11 @@
   </div>
 
   {{range .Cases}}
-  <div class="case {{if not (eq (printf "%s" .Status) "passed")}}open{{end}}">
+  <div class="case {{if not (eq (printf "%s" .EffectiveStatus) "passed")}}open{{end}}">
     <div class="case-head">
       <span class="arrow">▶</span>
-      <span class="chip {{.Status}}">{{.Status}}</span>
+      <span class="chip {{.EffectiveStatus}}">{{.EffectiveStatus}}</span>
+      {{if .ManualOverride}}{{if .ManualOverride.Status}}<span class="chip manual" title="automated result: {{.Status}}">manual</span>{{end}}{{if .ManualOverride.Retested}}<span class="chip retested">retested</span>{{end}}{{end}}
       <span class="case-id">{{.ID}}</span>
       <span class="case-name">{{.Name}}{{range .Tags}}<span class="tag">{{.}}</span>{{end}}</span>
       <span class="case-dur">{{dur .DurationMs}}</span>
@@ -46,6 +47,7 @@
     <div class="case-body">
       {{if .Description}}<div class="desc">{{.Description}}</div>{{end}}
       {{if .Error}}<div class="step-err">{{.Error}}</div>{{end}}
+      {{template "override" (ov $ .ManualOverride)}}
 
       {{if .Setup}}<div class="section-title">Setup</div>{{template "steps" (args $ .Setup)}}{{end}}
 
@@ -54,13 +56,15 @@
 
       <div class="section-title">Validation — {{.Validation.Human}}</div>
       {{range .Validation.Assert}}
-      <div class="assert {{.Status}}">
+      <div class="assert {{.EffectiveStatus}}">
         <div class="assert-head">
-          <span class="chip {{.Status}}">{{.Status}}</span>
+          <span class="chip {{.EffectiveStatus}}">{{.EffectiveStatus}}</span>
+          {{if .ManualOverride}}{{if .ManualOverride.Status}}<span class="chip manual" title="automated result: {{.Status}}">manual</span>{{end}}{{if .ManualOverride.Retested}}<span class="chip retested">retested</span>{{end}}{{end}}
           {{if .Human}}<b style="margin-left:8px">{{.Human}}</b>{{end}}
           <div class="assert-q">Q: {{.Question}} <span class="assert-meta">— expect: {{.Expect}}</span></div>
           <div class="assert-ai">AI ({{.Provider}}): {{if .RawAnswer}}“{{.RawAnswer}}”{{else}}<i>no answer</i>{{end}} <span class="verdict">→ verdict: {{.Verdict}}</span></div>
           {{if .Error}}<div class="step-err">{{.Error}}</div>{{end}}
+          {{template "override" (ov $ .ManualOverride)}}
         </div>
         <div class="aid">
           <span>Overlay (visual aid only — verdict is from the AI):</span>
@@ -99,6 +103,19 @@
     <div class="step-machine">{{range .Machine}}{{.Action}}{{if .Summary}} — {{.Summary}}{{end}}; {{end}}</div>
     {{if .Error}}<div class="step-err">{{.Error}}</div>{{end}}
     {{if .Screenshots}}<div class="step-shots">{{range .Screenshots}}<img src="{{$root.Img .}}" alt="step screenshot">{{end}}</div>{{end}}
+  </div>
+  {{end}}
+{{end}}
+
+{{define "override"}}
+  {{if .MO}}
+  <div class="override">
+    <div class="override-row">
+      {{if .MO.By}}<span class="muted">by {{.MO.By}}</span>{{end}}
+      {{if not .MO.At.IsZero}}<span class="muted">{{ts .MO.At}}</span>{{end}}
+    </div>
+    {{if .MO.Notes}}<div class="override-notes">{{.MO.Notes}}</div>{{end}}
+    {{if .MO.Screenshots}}<div class="step-shots">{{range .MO.Screenshots}}<img src="{{$.Root.Img .}}" alt="manual evidence">{{end}}</div>{{end}}
   </div>
   {{end}}
 {{end}}
