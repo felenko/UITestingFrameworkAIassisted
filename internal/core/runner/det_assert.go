@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -9,11 +10,12 @@ import (
 	"github.com/felenko/uitest/internal/core/session"
 )
 
-// isDeterministicAssert reports whether an assert action is evaluated against the
-// UI Automation tree / window list directly (no screenshot reasoning, no AI).
+// isDeterministicAssert reports whether an assert action is evaluated directly
+// (UI Automation tree, window list, or a SQL query) with no screenshot
+// reasoning and no AI.
 func isDeterministicAssert(action string) bool {
 	switch action {
-	case "assert_window", "assert_element", "assert_dialog":
+	case "assert_window", "assert_element", "assert_dialog", "assert_sql":
 		return true
 	}
 	return false
@@ -22,9 +24,9 @@ func isDeterministicAssert(action string) bool {
 // evalDeterministic computes a no-AI verdict for a deterministic assert and fills
 // the result record. The caller (runAssert) still captures a screenshot so the
 // report keeps visual evidence alongside the deterministic verdict.
-func (r *Runner) evalDeterministic(ar *result.Assert, a *session.Command) {
+func (r *Runner) evalDeterministic(ctx context.Context, ar *result.Assert, a *session.Command) {
 	ar.Provider = "deterministic"
-	verdict, question, observed, err := r.deterministicCheck(a)
+	verdict, question, observed, err := r.deterministicCheck(ctx, a)
 	if ar.Question == "" {
 		ar.Question = question
 	}
@@ -43,7 +45,7 @@ func (r *Runner) evalDeterministic(ar *result.Assert, a *session.Command) {
 	}
 }
 
-func (r *Runner) deterministicCheck(a *session.Command) (verdict bool, question, observed string, err error) {
+func (r *Runner) deterministicCheck(ctx context.Context, a *session.Command) (verdict bool, question, observed string, err error) {
 	switch a.Action {
 	case "assert_window":
 		return r.checkWindow(a)
@@ -51,6 +53,8 @@ func (r *Runner) deterministicCheck(a *session.Command) (verdict bool, question,
 		return r.checkElement(a)
 	case "assert_dialog":
 		return r.checkDialog(a)
+	case "assert_sql":
+		return r.checkSQL(ctx, a)
 	}
 	return false, "", "", fmt.Errorf("not a deterministic assert: %s", a.Action)
 }

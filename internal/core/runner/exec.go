@@ -187,6 +187,14 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 		return r.drv.ResizeWindow(w, cmd.Width, cmd.Height)
 	case "launch_app":
 		return r.launchMidTest(ctx, cmd)
+	case "execute_script":
+		return r.executeScript(ctx, cmd, sr, caseID)
+
+	// --- database ---
+	case "query_sql":
+		return r.executeQuerySQL(ctx, cmd)
+	case "execute_sql":
+		return r.executeSQLExec(ctx, cmd)
 
 	// --- control flow ---
 	case "wait_for":
@@ -280,13 +288,13 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 		r.logf("info", "read_text_ai stored %s=%q", cmd.Store, value)
 		return nil
 
-	case "assert_window", "assert_element", "assert_dialog":
+	case "assert_window", "assert_element", "assert_dialog", "assert_sql":
 		// Mid-scenario deterministic gate: fail the step if the check doesn't hold.
 		name := fmt.Sprintf("%s_step-%02d_assert.png", caseID, sr.Index)
 		if rel, err := r.captureAndSave(nil, name); err == nil {
 			sr.Screenshots = append(sr.Screenshots, rel)
 		}
-		verdict, question, observed, err := r.deterministicCheck(cmd)
+		verdict, question, observed, err := r.deterministicCheck(ctx, cmd)
 		if err != nil {
 			return err
 		}

@@ -184,6 +184,7 @@ func (Command) JSONSchemaExtend(s *jsonschema.Schema) {
 		requireWhenAction([]string{"launch_app"}, "path"),
 		requireWhenAction([]string{"assert_ai"}, "question"),
 		requireWhenAction([]string{"read_text_ai"}, "question", "store"),
+		requireWhenAction([]string{"query_sql", "execute_sql", "assert_sql"}, "query"),
 	)
 }
 
@@ -203,9 +204,9 @@ func (Command) GetFieldDocString(field string) string {
 		"Key":            "key_down/key_up: the single key to press or release.",
 		"MS":             "wait: how long to wait (e.g. \"500ms\", \"2s\").",
 		"ForAI":          "wait: wait until this condition holds instead of a fixed delay.",
-		"Path":           "launch_app: path to the executable to launch.",
-		"Args":           "launch_app: command-line arguments.",
-		"WorkingDir":     "launch_app: working directory for the launched process.",
+		"Path":           "launch_app: path to the executable to launch. execute_script: path to an external script file (alternative to inline `script`).",
+		"Args":           "launch_app: command-line arguments. execute_script: script arguments.",
+		"WorkingDir":     "launch_app: working directory for the launched process. execute_script: working directory for the script.",
 		"ReadyWhen":      "launch_app: how to know the app is ready.",
 		"X":              "move_window: target X position.",
 		"Y":              "move_window: target Y position.",
@@ -214,10 +215,10 @@ func (Command) GetFieldDocString(field string) string {
 		"Save":           "screenshot: file name to save the capture as.",
 		"Question":       "assert_ai/read_text_ai: the question for the AI engine.",
 		"Expect":         "assert_ai: expected answer, yes or no.",
-		"Store":          "read_text_ai: variable name to store the extracted text in.",
+		"Store":          "read_text_ai/read_dom/js_exec/execute_script/query_sql/execute_sql: variable name to store the resulting value (extracted text, DOM value, script stdout, query column, rows affected) in.",
 		"State":          "assert_element: required control state — enabled|disabled|selected|checked|unchecked.",
-		"Equals":         "assert_element: the control's value (or name) must equal this exactly.",
-		"Contains":       "assert_element: the control's value (or name) must contain this substring.",
+		"Equals":         "assert_element: the control's value (or name) must equal this exactly. assert_sql: the checked column's value must equal this exactly.",
+		"Contains":       "assert_element: the control's value (or name) must contain this substring. assert_sql: the checked column's value must contain this substring.",
 		"Buttons":        "assert_dialog: button names the dialog must expose (e.g. [Yes, No] or [Save, Cancel]).",
 		"Provider":       "Override the AI provider for this command.",
 		"Timeout":        "Override the AI timeout for this command.",
@@ -226,6 +227,13 @@ func (Command) GetFieldDocString(field string) string {
 		"WaitBefore":     "Precondition: wait until the target is ready before acting.",
 		"Verify":         "Postcondition: confirm the action had its intended effect.",
 		"ActionRetries":  "How many times to re-attempt the action if Verify fails.",
+		"Interpreter":    "execute_script: powershell | cmd | python. Inferred from `path`'s extension if omitted, else defaults to powershell.",
+		"IgnoreExitCode": "execute_script: if true, a non-zero exit code does not fail the step.",
+		"HideWindow":     "execute_script: if true, run the interpreter without a visible console window. Default false (window visible), since scripts often expect to be watched or interacted with.",
+		"Query":          "query_sql/execute_sql/assert_sql: the SQL statement to run against session.database.",
+		"Params":         "query_sql/execute_sql/assert_sql: named parameters bound into the query (never string-concatenated), e.g. { name: \"${otherArrivalTestName}\" } for a query using @name.",
+		"Column":         "query_sql/assert_sql: which result column a scalar store/equals/contains check reads. Defaults to the first column.",
+		"RowCount":       "assert_sql: the query must return exactly this many rows.",
 	}[field]
 }
 
@@ -241,6 +249,7 @@ func (Condition) GetFieldDocString(field string) string {
 		"Changed":   "The target region must have changed since acting.",
 		"Stable":    "The target region must be visually settled (stopped changing).",
 		"UIA":       "A UI Automation element must be in the given state.",
+		"Var":       "A runtime variable (from store:, variables:, or credentials.yaml) must match — the cheapest rung, checked first.",
 		"Question":  "Ask the AI engine this yes/no question (most expensive rung).",
 		"Expect":    "Expected AI answer: yes or no.",
 		"Target":    "Region to evaluate; defaults to the action's target.",
@@ -292,21 +301,42 @@ func (SessionInfo) JSONSchemaExtend(s *jsonschema.Schema) {
 
 func (SessionInfo) GetFieldDocString(field string) string {
 	return map[string]string{
-		"Name":        "Human-readable session name.",
-		"Description": "What this session verifies.",
-		"Application": "The application under test (required).",
-		"AI":          "AI assertion-engine configuration.",
-		"Settings":    "Global runner settings.",
-		"Setup":       "Best-effort steps run ONCE after the app is ready, before any case. Failures are logged, not fatal.",
-		"BeforeEach":  "Best-effort steps run before EVERY test case (e.g. pin window geometry). Failures are logged, never change a verdict; they may no-op when the target window is absent.",
-		"AfterEach":   "Best-effort steps run after EVERY test case. Failures are logged, never change a verdict.",
-		"RecoverSteps": "Steps run strictly after a kill-and-relaunch when recoverOnCaseFailure is on and a case failed (e.g. log in again). beforeEach runs afterward.",
+		"Name":              "Human-readable session name.",
+		"Description":       "What this session verifies.",
+		"Application":       "The application under test (required).",
+		"Database":          "Optional direct SQL connection for query_sql/execute_sql/assert_sql commands.",
+		"AI":                "AI assertion-engine configuration.",
+		"Settings":          "Global runner settings.",
+		"Setup":             "Best-effort steps run ONCE after the app is ready, before any case. Failures are logged, not fatal.",
+		"BeforeEach":        "Best-effort steps run before EVERY test case (e.g. pin window geometry). Failures are logged, never change a verdict; they may no-op when the target window is absent.",
+		"AfterEach":         "Best-effort steps run after EVERY test case. Failures are logged, never change a verdict.",
+		"RecoverSteps":      "Steps run strictly after a kill-and-relaunch when recoverOnCaseFailure is on and a case failed (e.g. log in again). beforeEach runs afterward.",
+		"EstimatedDuration": "Auto-recorded: wall-clock time of the last full run (every case, not cancelled). Written by the runner — do not set by hand.",
 	}[field]
 }
 
 func (Application) JSONSchemaExtend(s *jsonschema.Schema) {
 	s.Required = []string{"path"}
 	setEnum(s, "shutdown", "graceful", "force", "leaveOpen")
+}
+
+func (Database) JSONSchemaExtend(s *jsonschema.Schema) {
+	s.Required = []string{"server"}
+	setEnum(s, "driver", "mssql")
+	setEnum(s, "encrypt", "disable", "false", "true", "mandatory")
+}
+
+func (Database) GetFieldDocString(field string) string {
+	return map[string]string{
+		"Driver":                 "Database driver. Currently only mssql is supported (default).",
+		"Server":                 "SQL Server host, host:port, or host\\instance (e.g. \"localhost\\\\sqlexpress\").",
+		"Database":               "Database name to connect to.",
+		"User":                   "SQL login user name.",
+		"Password":               "SQL login password.",
+		"Encrypt":                "TLS mode: disable | false | true | mandatory. Default disable, since most test targets are a local/LAN SQL Server without a configured certificate.",
+		"TrustServerCertificate": "Skip TLS certificate validation. Defaults to true whenever encrypt is not \"disable\".",
+		"Timeout":                "Connection timeout (default 15s).",
+	}[field]
 }
 
 func (AI) JSONSchemaExtend(s *jsonschema.Schema) {
@@ -320,19 +350,19 @@ func (Settings) JSONSchemaExtend(s *jsonschema.Schema) {
 
 func (Settings) GetFieldDocString(field string) string {
 	return map[string]string{
-		"OutDir":              "Base output directory; a timestamped subfolder is created per run.",
-		"DefaultStepTimeout":  "Default per-step timeout (default 15s).",
-		"FailFast":            "Stop the session at the first failed case.",
-		"ScreenshotOnFailure": "Capture the screen whenever a step fails.",
-		"WindowMatch":         "Default window match strategy: title, process, or class.",
-		"CoordinateSpace":     "Default coordinate space for targets: window or screen.",
-		"DPIAware":            "Make the runner DPI-aware so coordinates are physical pixels.",
-		"AutoSettle":          "Wait for visual stability before each action and auto-verify clicks (default true).",
-		"SettleTimeout":       "Max wait for readiness/verify (default 5s).",
-		"SettleInterval":      "Poll / stability sampling interval (default 250ms).",
+		"OutDir":               "Base output directory; a timestamped subfolder is created per run.",
+		"DefaultStepTimeout":   "Default per-step timeout (default 15s).",
+		"FailFast":             "Stop the session at the first failed case.",
+		"ScreenshotOnFailure":  "Capture the screen whenever a step fails.",
+		"WindowMatch":          "Default window match strategy: title, process, or class.",
+		"CoordinateSpace":      "Default coordinate space for targets: window or screen.",
+		"DPIAware":             "Make the runner DPI-aware so coordinates are physical pixels.",
+		"AutoSettle":           "Wait for visual stability before each action and auto-verify clicks (default true).",
+		"SettleTimeout":        "Max wait for readiness/verify (default 5s).",
+		"SettleInterval":       "Poll / stability sampling interval (default 250ms).",
 		"DefaultActionRetries": "Re-attempts of an action when its verify fails (default 2).",
-		"AIEscalation":        "On exhausted retries, ask the AI to diagnose what is blocking (default true).",
-		"FocusGuard":          "Before each input action, make the bound window foreground and detect physical user input during it, re-asserting and retrying on interference (default true). Disable for modal-heavy flows that manage focus themselves.",
+		"AIEscalation":         "On exhausted retries, ask the AI to diagnose what is blocking (default true).",
+		"FocusGuard":           "Before each input action, make the bound window foreground and detect physical user input during it, re-asserting and retrying on interference (default true). Disable for modal-heavy flows that manage focus themselves.",
 		"ForceTopmost":         "Keep the bound window above non-topmost windows so nothing occludes it (default true).",
 		"ForcePrimaryDisplay":  "Move the app window onto the primary monitor when it launches or drifts to a secondary display, so window-relative coordinates and the primary-origin calibration stay valid (default true).",
 		"RecoverOnCaseFailure": "On case failure: force-kill the app, relaunch, run recoverSteps, run beforeEach, retry the case once (default false).",
@@ -366,6 +396,12 @@ func (TestCase) JSONSchemaExtend(s *jsonschema.Schema) {
 		one := uint64(1)
 		p.MinItems = &one
 	}
+}
+
+func (TestCase) GetFieldDocString(field string) string {
+	return map[string]string{
+		"LastDuration": "Auto-recorded: how long this case took during the last full run. Written by the runner — do not set by hand.",
+	}[field]
 }
 
 func (Validation) JSONSchemaExtend(s *jsonschema.Schema) {

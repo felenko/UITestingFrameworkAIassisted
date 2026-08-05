@@ -26,10 +26,10 @@ type Config struct {
 
 // Engine runs AI questions against screenshots.
 type Engine struct {
-	cfg     Config
-	logf    func(level, msg string)
-	mu      sync.Mutex
-	cache   map[string]cachedVerdict
+	cfg   Config
+	logf  func(level, msg string)
+	mu    sync.Mutex
+	cache map[string]cachedVerdict
 }
 
 type cachedVerdict struct {
@@ -196,6 +196,7 @@ func (e *Engine) runWithTimeout(ctx context.Context, adapter Adapter, cfg Config
 	defer cancel()
 
 	cmd := adapter.BuildCommand(cctx, prompt, image, cfg.Model)
+	hideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

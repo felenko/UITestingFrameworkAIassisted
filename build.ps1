@@ -29,7 +29,7 @@ if ($CliOnly) {
         exit 1
     }
     $env:CGO_ENABLED = "1"
-    go build -o bin/uitest-gui.exe ./cmd/uitest-gui
+    go build -ldflags="-H=windowsgui" -o bin/uitest-gui.exe ./cmd/uitest-gui
     Write-Host "  -> bin/uitest-gui.exe" -ForegroundColor Green
 }
 

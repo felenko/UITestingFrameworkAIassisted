@@ -108,6 +108,8 @@ The **📝 New Session** button on the picker page opens a form where you name t
 | Screen capture | **GDI** capture of full screen, a window by title, or a pixel rectangle. |
 | Assertion engine | Pluggable **AI adapters** (`claude`, `codex`, `cursor`) invoked as CLI agents; built-in retries, majority vote, and response caching. |
 | Test format | Human-readable **`TestSession.yaml`** — `human` intent + `machine` commands + `validation`/`assert`. |
+| Backend checks | **`query_sql` / `execute_sql` / `assert_sql`** — run SQL directly against a configured `session.database` (currently SQL Server) for deterministic, no-AI checks (e.g. confirming a value typed into the UI was actually persisted), with named-parameter binding so test values are never string-concatenated into a query. |
+| Scripting | **`execute_script`** — run inline or external PowerShell/cmd/Python, with the full variable bag injected as `UITEST_VAR_*` env vars and stdout capturable via `store:`. |
 | Reporting | Self-contained **`report.html`** + machine-readable **`results.json`**, with expected-vs-actual screenshots and a baseline-approval workflow. |
 | GUI shell | [`webview/webview_go`](https://github.com/webview/webview_go) (HTML/CSS/JS UI bound to the Go core via an event bus). |
 | Platform | **Windows** today; the core is structured so actuation/capture back-ends can be ported. |
@@ -199,8 +201,21 @@ Both runners are **implemented** in Go and verified end-to-end on Windows:
   (SendInput), GDI screen capture, the AI assertion engine (claude/codex/cursor adapters with
   retries, majority vote, caching), and the self-contained `report.html` + `results.json`.
 - **`uitest-gui` (GUI)** — `webview/webview_go` shell over the same core, with a session picker,
-  overview tree, live run view (streamed events, live screenshots, assertion feed, log), and
-  report access.
+  overview tree, live run view (streamed events, live screenshots, assertion feed, log, live
+  elapsed time + ETA), and report access.
+
+Recent additions:
+
+- **Direct SQL asserts** — `query_sql`/`execute_sql`/`assert_sql` commands plus a
+  `session.database` config block, for deterministic backend checks (row existence, row count,
+  column equals/contains) alongside the UI-driven ones. See [docs/03 §2, §5](docs/03-testsession-yaml-spec.md).
+- **`execute_script`** — inline or external PowerShell/cmd/Python steps, with the variable bag
+  passed through as env vars and stdout capturable via `store:`.
+- **A `var:` condition rung** — the cheapest check in `waitBefore`/`verify`/`wait_for`/`repeat`,
+  testing a runtime variable's value with no I/O.
+- **Auto-recorded run duration / ETA** — `session.estimatedDuration` and each case's
+  `lastDuration` are written back after a full run and drive a live elapsed-time + ETA display
+  in the GUI.
 
 See **[BUILD.md](BUILD.md)** to build and run. Quick start:
 

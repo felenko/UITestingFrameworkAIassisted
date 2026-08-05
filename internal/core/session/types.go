@@ -182,6 +182,15 @@ type DOMCondition struct {
 	Value    string `yaml:"value"`    // .value must equal (inputs)
 }
 
+// VarCondition checks a runtime variable's value (the bag populated by
+// `store:`, session `variables:`, and credentials.yaml).
+type VarCondition struct {
+	Name     string `yaml:"name"`
+	Equals   string `yaml:"equals"`
+	Contains string `yaml:"contains"`
+	Exists   *bool  `yaml:"exists"` // true = must be set and non-empty
+}
+
 // Condition is a cost-ordered, ladder-aware check used by `waitBefore`,
 // `verify`, `wait.forAI`, `wait_for`, `repeat while/until`, and
 // `readyWhen.forAI`. All present rungs must hold; the runner evaluates the
@@ -197,6 +206,7 @@ type Condition struct {
 	Changed        bool          `yaml:"changed"`         // the target region must have changed since acting
 	Stable         bool          `yaml:"stable"`          // the target region must be visually settled
 	UIA            *UIACondition `yaml:"uia"`             // a UIA element state (Phase 2)
+	Var            *VarCondition `yaml:"var"`             // a runtime variable's value (cheapest rung — in-memory only)
 
 	// Web / DOM rungs (require an active browser session).
 	DOM       *DOMCondition `yaml:"dom"`        // a DOM element must match
@@ -218,7 +228,7 @@ func (c *Condition) IsZero() bool {
 	if c == nil {
 		return true
 	}
-	return c.Window == nil && !c.Changed && !c.Stable && c.UIA == nil && c.Question == "" &&
+	return c.Window == nil && !c.Changed && !c.Stable && c.UIA == nil && c.Var == nil && c.Question == "" &&
 		c.ProcessRunning == "" && c.ProcessStopped == "" &&
 		c.FileExists == "" && c.FileNotExists == "" &&
 		c.DOM == nil && c.URL == "" && !c.PageReady

@@ -269,6 +269,27 @@
               "store"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "query_sql",
+                  "execute_sql",
+                  "assert_sql"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "query"
+            ]
+          }
         }
       ],
       "properties": {
@@ -279,9 +300,12 @@
             "assert_dialog",
             "assert_dom",
             "assert_element",
+            "assert_sql",
             "assert_window",
             "close_popup",
             "close_window",
+            "execute_script",
+            "execute_sql",
             "focus_window",
             "js_exec",
             "key_down",
@@ -296,6 +320,7 @@
             "mouse_up",
             "move_window",
             "navigate",
+            "query_sql",
             "read_dom",
             "read_text_ai",
             "repeat",
@@ -366,15 +391,15 @@
         },
         "path": {
           "type": "string",
-          "description": "launch_app: path to the executable to launch."
+          "description": "launch_app: path to the executable to launch. execute_script: path to an external script file (alternative to inline `script`)."
         },
         "args": {
           "$ref": "#/$defs/StringList",
-          "description": "launch_app: command-line arguments."
+          "description": "launch_app: command-line arguments. execute_script: script arguments."
         },
         "workingDir": {
           "type": "string",
-          "description": "launch_app: working directory for the launched process."
+          "description": "launch_app: working directory for the launched process. execute_script: working directory for the script."
         },
         "readyWhen": {
           "$ref": "#/$defs/ReadyWhen",
@@ -415,7 +440,7 @@
         },
         "store": {
           "type": "string",
-          "description": "read_text_ai: variable name to store the extracted text in."
+          "description": "read_text_ai/read_dom/js_exec/execute_script/query_sql/execute_sql: variable name to store the resulting value (extracted text, DOM value, script stdout, query column, rows affected) in."
         },
         "baseline": {
           "type": "string"
@@ -426,11 +451,11 @@
         },
         "equals": {
           "type": "string",
-          "description": "assert_element: the control's value (or name) must equal this exactly."
+          "description": "assert_element: the control's value (or name) must equal this exactly. assert_sql: the checked column's value must equal this exactly."
         },
         "contains": {
           "type": "string",
-          "description": "assert_element: the control's value (or name) must contain this substring."
+          "description": "assert_element: the control's value (or name) must contain this substring. assert_sql: the checked column's value must contain this substring."
         },
         "buttons": {
           "$ref": "#/$defs/StringList",
@@ -456,6 +481,25 @@
         },
         "script": {
           "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "description": "query_sql/execute_sql/assert_sql: the SQL statement to run against session.database."
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "query_sql/execute_sql/assert_sql: named parameters bound into the query (never string-concatenated), e.g. { name: \"${otherArrivalTestName}\" } for a query using @name."
+        },
+        "column": {
+          "type": "string",
+          "description": "query_sql/assert_sql: which result column a scalar store/equals/contains check reads. Defaults to the first column."
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "assert_sql: the query must return exactly this many rows."
         },
         "id": {
           "type": "string"
@@ -531,6 +575,18 @@
         },
         "optional": {
           "type": "boolean"
+        },
+        "interpreter": {
+          "type": "string",
+          "description": "execute_script: powershell | cmd | python. Inferred from `path`'s extension if omitted, else defaults to powershell."
+        },
+        "ignoreExitCode": {
+          "type": "boolean",
+          "description": "execute_script: if true, a non-zero exit code does not fail the step."
+        },
+        "hideWindow": {
+          "type": "boolean",
+          "description": "execute_script: if true, run the interpreter without a visible console window. Default false (window visible), since scripts often expect to be watched or interacted with."
         }
       },
       "additionalProperties": false,
@@ -568,6 +624,10 @@
         "uia": {
           "$ref": "#/$defs/UIACondition",
           "description": "A UI Automation element must be in the given state."
+        },
+        "var": {
+          "$ref": "#/$defs/VarCondition",
+          "description": "A runtime variable (from store:, variables:, or credentials.yaml) must match — the cheapest rung, checked first."
         },
         "dom": {
           "$ref": "#/$defs/DOMCondition"
@@ -630,6 +690,56 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "Database": {
+      "properties": {
+        "driver": {
+          "type": "string",
+          "enum": [
+            "mssql"
+          ],
+          "description": "Database driver. Currently only mssql is supported (default)."
+        },
+        "server": {
+          "type": "string",
+          "description": "SQL Server host, host:port, or host\\instance (e.g. \"localhost\\\\sqlexpress\")."
+        },
+        "database": {
+          "type": "string",
+          "description": "Database name to connect to."
+        },
+        "user": {
+          "type": "string",
+          "description": "SQL login user name."
+        },
+        "password": {
+          "type": "string",
+          "description": "SQL login password."
+        },
+        "encrypt": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "false",
+            "true",
+            "mandatory"
+          ],
+          "description": "TLS mode: disable | false | true | mandatory. Default disable, since most test targets are a local/LAN SQL Server without a configured certificate."
+        },
+        "trustServerCertificate": {
+          "type": "boolean",
+          "description": "Skip TLS certificate validation. Defaults to true whenever encrypt is not \"disable\"."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "description": "Connection timeout (default 15s)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "server"
+      ]
     },
     "Duration": {
       "oneOf": [
@@ -724,6 +834,10 @@
         "browser": {
           "$ref": "#/$defs/BrowserConfig"
         },
+        "database": {
+          "$ref": "#/$defs/Database",
+          "description": "Optional direct SQL connection for query_sql/execute_sql/assert_sql commands."
+        },
         "ai": {
           "$ref": "#/$defs/AI",
           "description": "AI assertion-engine configuration."
@@ -759,6 +873,10 @@
           },
           "type": "array",
           "description": "Steps run strictly after a kill-and-relaunch when recoverOnCaseFailure is on and a case failed (e.g. log in again). beforeEach runs afterward."
+        },
+        "estimatedDuration": {
+          "$ref": "#/$defs/Duration",
+          "description": "Auto-recorded: wall-clock time of the last full run (every case, not cancelled). Written by the runner — do not set by hand."
         }
       },
       "additionalProperties": false,
@@ -1012,6 +1130,10 @@
             "$ref": "#/$defs/Step"
           },
           "type": "array"
+        },
+        "lastDuration": {
+          "$ref": "#/$defs/Duration",
+          "description": "Auto-recorded: how long this case took during the last full run. Written by the runner — do not set by hand."
         }
       },
       "additionalProperties": false,
@@ -1076,6 +1198,24 @@
         "human",
         "assert"
       ]
+    },
+    "VarCondition": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "equals": {
+          "type": "string"
+        },
+        "contains": {
+          "type": "string"
+        },
+        "exists": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "WindowMatch": {
       "properties": {

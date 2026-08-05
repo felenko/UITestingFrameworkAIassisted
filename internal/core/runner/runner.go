@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +117,8 @@ type Runner struct {
 	inputWatcher  platform.InputWatcher
 	topmostForced map[uintptr]forcedWindow // windows we forced topmost, keyed by handle
 
-	brw browser.Driver // lazily opened; nil until the first web command
+	brw   browser.Driver // lazily opened; nil until the first web command
+	sqlDB *sql.DB         // lazily opened; nil until the first query_sql/execute_sql/assert_sql command
 
 	provider      string
 	model         string
@@ -173,6 +175,7 @@ func (r *Runner) Run(ctx context.Context) (res *result.Results, code int) {
 			r.logFile.Close()
 		}
 	}()
+	defer r.closeSQL()
 
 	results := &result.Results{
 		Session:       r.sess.Session.Name,
@@ -200,7 +203,12 @@ func (r *Runner) Run(ctx context.Context) (res *result.Results, code int) {
 	cases := r.selectCases()
 
 	_ = r.drv.SetDPIAware()
-	r.bus.Publish(event.Event{Type: event.RunStarted, Session: r.sess.Session.Name, Total: len(cases)})
+	r.bus.Publish(event.Event{
+		Type:        event.RunStarted,
+		Session:     r.sess.Session.Name,
+		Total:       len(cases),
+		EstimatedMs: r.estimateDuration(cases).Milliseconds(),
+	})
 
 	if len(cases) == 0 {
 		r.logf("warn", "no test cases matched the selection or filter")
@@ -303,10 +311,103 @@ func (r *Runner) Run(ctx context.Context) (res *result.Results, code int) {
 	r.finishLocators()
 
 	results.FinishedAt = time.Now()
+
+	// Only a run that covered every case in the session, start to finish
+	// (no cancellation, no failFast early-stop), tells us anything about the
+	// session's true total runtime — anything else would corrupt the ETA
+	// used by future runs.
+	fullRun := !aborted && len(cases) == len(r.sess.TestCases) && len(results.Cases) == len(cases)
+	if fullRun {
+		r.saveDurations(results)
+	}
+
 	if aborted {
 		return r.finishRun(results, exitAborted), exitAborted
 	}
 	return r.finishRun(results, exitFor(results)), exitFor(results)
+}
+
+// saveDurations persists this run's timings back into the session YAML
+// (session.estimatedDuration + each case's lastDuration) so the next run can
+// show an ETA. Only called after a full, uncancelled run (see Run). Best
+// effort: a write failure is logged, not fatal — the run's own results are
+// already returned to the caller regardless.
+func (r *Runner) saveDurations(results *result.Results) {
+	if r.sess.SourcePath == "" {
+		return
+	}
+	caseDurations := make(map[string]time.Duration, len(results.Cases))
+	for _, c := range results.Cases {
+		caseDurations[c.ID] = time.Duration(c.DurationMs) * time.Millisecond
+	}
+	total := results.FinishedAt.Sub(results.StartedAt)
+	if err := session.SaveDurations(r.sess.SourcePath, total, caseDurations); err != nil {
+		r.logf("warn", "could not save run duration back to session file: %v", err)
+	}
+}
+
+// estimateDuration computes the ETA shown when a run starts. For a full run
+// (every case in the session selected) it is simply the last recorded
+// session-wide duration. For a partial run — a subset of cases — it is a
+// heuristic: cases with a recorded lastDuration use that; cases never
+// individually timed get a share of the session estimate's unaccounted
+// remainder, weighted by their steps' timeouts (or, lacking any historical
+// data at all, the raw timeout weight itself).
+func (r *Runner) estimateDuration(selected []session.TestCase) time.Duration {
+	sessionEst := r.sess.Session.EstimatedDuration.Duration
+	if len(selected) == len(r.sess.TestCases) && sessionEst > 0 {
+		return sessionEst
+	}
+
+	var recordedTotal time.Duration
+	weight := make(map[string]time.Duration, len(r.sess.TestCases))
+	var unknownWeightTotal time.Duration
+	for i := range r.sess.TestCases {
+		tc := &r.sess.TestCases[i]
+		if tc.LastDuration.Duration > 0 {
+			recordedTotal += tc.LastDuration.Duration
+			continue
+		}
+		w := r.caseWeight(tc)
+		weight[tc.ID] = w
+		unknownWeightTotal += w
+	}
+	remainder := sessionEst - recordedTotal
+	if remainder < 0 {
+		remainder = 0
+	}
+
+	var total time.Duration
+	for i := range selected {
+		tc := &selected[i]
+		if tc.LastDuration.Duration > 0 {
+			total += tc.LastDuration.Duration
+			continue
+		}
+		if unknownWeightTotal > 0 && remainder > 0 {
+			share := float64(weight[tc.ID]) / float64(unknownWeightTotal)
+			total += time.Duration(float64(remainder) * share)
+		} else {
+			// No historical data at all for this case (or the session) — fall
+			// back to its raw timeout weight as a rough stand-in.
+			total += r.caseWeight(tc)
+		}
+	}
+	return total
+}
+
+// caseWeight sums a case's step timeouts (its own override, else the
+// session default), scaled like a real run would be. Used only as a proxy
+// for relative case size when no historical duration is available.
+func (r *Runner) caseWeight(tc *session.TestCase) time.Duration {
+	def := r.sess.Session.Settings.DefaultStepTimeout.Or(session.DefaultStepTimeout)
+	var w time.Duration
+	for _, phase := range [][]session.Step{tc.Setup, tc.Steps, tc.Teardown, tc.Cleanup} {
+		for _, st := range phase {
+			w += st.Timeout.Or(def)
+		}
+	}
+	return r.scale(w)
 }
 
 // finishRun computes the summary, publishes run.finished for the GUI/CLI, and

@@ -23,6 +23,10 @@ var knownActions = map[string]bool{
 	"wait_for": true, "repeat": true,
 	// web / browser
 	"navigate": true, "assert_dom": true, "read_dom": true, "js_exec": true,
+	// scripting
+	"execute_script": true,
+	// database (no AI; requires session.database)
+	"query_sql": true, "execute_sql": true, "assert_sql": true,
 }
 
 // elementStates are the accepted values for assert_element's `state` field.
@@ -32,6 +36,12 @@ var elementStates = map[string]bool{
 }
 
 var knownProviders = map[string]bool{"claude": true, "codex": true, "cursor": true}
+
+var knownInterpreters = map[string]bool{"powershell": true, "cmd": true, "python": true}
+
+var knownDBDrivers = map[string]bool{"mssql": true}
+
+var sqlActions = map[string]bool{"query_sql": true, "execute_sql": true, "assert_sql": true}
 
 // ValidationError aggregates all problems found in a session file so the user
 // sees everything at once.
@@ -63,6 +73,15 @@ func Validate(s *Session) error {
 
 	if ai := s.Session.AI; ai.Provider != "" && !knownProviders[ai.Provider] {
 		v.add("session.ai.provider %q is not a known provider (claude|codex|cursor)", ai.Provider)
+	}
+
+	if db := s.Session.Database; db != nil {
+		if strings.TrimSpace(db.Server) == "" {
+			v.add("session.database.server is required")
+		}
+		if db.Driver != "" && !knownDBDrivers[db.Driver] {
+			v.add("session.database.driver %q is not a known driver (mssql)", db.Driver)
+		}
 	}
 
 	if len(s.TestCases) == 0 {
@@ -104,13 +123,20 @@ func Validate(s *Session) error {
 		v.checkValidation(where, &tc.Validation)
 	}
 
+	if v.usesSQL && s.Session.Database == nil {
+		v.add("session.database is required when a query_sql/execute_sql/assert_sql command is used")
+	}
+
 	if len(v.problems) > 0 {
 		return &ValidationError{Problems: v.problems}
 	}
 	return nil
 }
 
-type validator struct{ problems []string }
+type validator struct {
+	problems []string
+	usesSQL  bool
+}
 
 func (v *validator) add(format string, args ...any) {
 	v.problems = append(v.problems, fmt.Sprintf(format, args...))
@@ -153,6 +179,9 @@ func (v *validator) checkCommand(where string, c *Command) {
 	if !knownActions[c.Action] {
 		v.add("%s: unknown action %q", where, c.Action)
 		return
+	}
+	if sqlActions[c.Action] {
+		v.usesSQL = true
 	}
 
 	if c.Provider != "" && !knownProviders[c.Provider] {
@@ -277,6 +306,33 @@ func (v *validator) checkCommand(where string, c *Command) {
 			v.add("%s: js_exec requires script", where)
 		}
 
+	case "query_sql":
+		if strings.TrimSpace(c.Query) == "" {
+			v.add("%s: query_sql requires query", where)
+		}
+	case "execute_sql":
+		if strings.TrimSpace(c.Query) == "" {
+			v.add("%s: execute_sql requires query", where)
+		}
+	case "assert_sql":
+		if strings.TrimSpace(c.Query) == "" {
+			v.add("%s: assert_sql requires query", where)
+		}
+		if c.RowCount != nil && *c.RowCount < 0 {
+			v.add("%s: assert_sql rowCount must be >= 0", where)
+		}
+		v.checkExpect(where, c.Expect)
+
+	case "execute_script":
+		hasScript := strings.TrimSpace(c.Script) != ""
+		hasPath := strings.TrimSpace(c.Path) != ""
+		if hasScript == hasPath { // both empty or both set
+			v.add("%s: execute_script requires exactly one of script or path", where)
+		}
+		if c.Interpreter != "" && !knownInterpreters[strings.ToLower(c.Interpreter)] {
+			v.add("%s: execute_script interpreter %q must be powershell|cmd|python", where, c.Interpreter)
+		}
+
 	case "wait_for":
 		if c.WaitCondition == nil || c.WaitCondition.IsZero() {
 			v.add("%s: wait_for requires a condition", where)
@@ -316,11 +372,14 @@ func (v *validator) checkCommand(where string, c *Command) {
 // it must declare at least one rung, and any AI rung needs a valid expect.
 func (v *validator) checkCondition(where string, c *Condition) {
 	if c.IsZero() {
-		v.add("%s: a condition needs at least one of window|process_running|process_stopped|file_exists|file_not_exists|changed|stable|uia|dom|url|page_ready|question", where)
+		v.add("%s: a condition needs at least one of window|process_running|process_stopped|file_exists|file_not_exists|changed|stable|uia|var|dom|url|page_ready|question", where)
 		return
 	}
 	if c.DOM != nil && c.DOM.Selector == "" && c.DOM.XPath == "" {
 		v.add("%s.dom: selector or xpath is required", where)
+	}
+	if c.Var != nil && strings.TrimSpace(c.Var.Name) == "" {
+		v.add("%s.var: name is required", where)
 	}
 	if c.Question != "" {
 		v.checkExpect(where, c.Expect)

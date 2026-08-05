@@ -32,6 +32,16 @@ func (b *Bag) Get(name string) (string, bool) {
 	return v, ok
 }
 
+// All returns a copy of every variable currently in the bag (used to seed an
+// execute_script child process's environment).
+func (b *Bag) All() map[string]string {
+	out := make(map[string]string, len(b.values))
+	for k, v := range b.values {
+		out[k] = v
+	}
+	return out
+}
+
 // Expand replaces every ${name} in s with its value. Unknown variables are
 // left untouched so authors can spot typos in output. Built-in variables
 // (session.outDir, case.id, step.index, timestamp) are resolved from the bag

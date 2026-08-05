@@ -414,6 +414,22 @@ func (r *Runner) pollCondition(ctx context.Context, cond *session.Condition, tar
 
 // pointRungs evaluates the non-temporal rungs (all must hold).
 func (r *Runner) pointRungs(ctx context.Context, cond *session.Condition, target *session.Target, before image.Image) (bool, error) {
+	if cond.Var != nil {
+		val, ok := r.bag.Get(cond.Var.Name)
+		if cond.Var.Exists != nil {
+			if ok != *cond.Var.Exists {
+				return false, nil
+			}
+		} else if !ok {
+			return false, nil
+		}
+		if cond.Var.Equals != "" && val != r.bag.Expand(cond.Var.Equals) {
+			return false, nil
+		}
+		if cond.Var.Contains != "" && !strings.Contains(val, r.bag.Expand(cond.Var.Contains)) {
+			return false, nil
+		}
+	}
 	if cond.Window != nil {
 		found := r.windowExists(cond.Window)
 		if found != !cond.Window.Gone {

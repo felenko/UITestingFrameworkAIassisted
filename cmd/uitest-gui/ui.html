@@ -357,6 +357,10 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
           <div class="count errors"><b id="cErr">0</b><small>errors</small></div>
         </div>
         <div class="progress"><div id="bar"></div></div>
+        <div class="row" style="margin:0 0 4px 0">
+          <span class="muted">Elapsed:</span> <span id="elapsedTime">00:00</span>
+          <span class="muted" style="margin-left:16px">Estimated:</span> <span id="estimatedTime">—</span>
+        </div>
         <div class="active"><span class="muted">Active:</span> <span id="activeStep">—</span></div>
         <div id="ai-warn">
           <span class="aw-msg" id="ai-warn-msg">⚠ AI provider appears unresponsive (repeated failures). Consider switching.</span>
@@ -653,6 +657,31 @@ let eventCursor=0;
 let pollTimer=null;
 let polling=false;
 
+// Live elapsed timer + heuristic ETA, shown together above the progress bar.
+let runStartMs=0;
+let elapsedTimer=null;
+function fmtDuration(ms){
+  if(!ms||ms<0)ms=0;
+  const totalSec=Math.round(ms/1000);
+  const h=Math.floor(totalSec/3600);
+  const m=Math.floor((totalSec%3600)/60);
+  const s=totalSec%60;
+  const pad=n=>String(n).padStart(2,'0');
+  return h>0?`${h}:${pad(m)}:${pad(s)}`:`${pad(m)}:${pad(s)}`;
+}
+function startElapsedTimer(){
+  stopElapsedTimer();
+  runStartMs=Date.now();
+  document.getElementById('elapsedTime').textContent='00:00';
+  document.getElementById('estimatedTime').textContent='—';
+  elapsedTimer=setInterval(()=>{
+    document.getElementById('elapsedTime').textContent=fmtDuration(Date.now()-runStartMs);
+  },500);
+}
+function stopElapsedTimer(){
+  if(elapsedTimer){clearInterval(elapsedTimer);elapsedTimer=null;}
+}
+
 function startEventPoll(){
   stopEventPoll();
   eventCursor=0;
@@ -716,6 +745,7 @@ function startRunWith(cases){
   refreshCounts();
   for(const b of ['btnReport','btnFolder','btnRerunAll','btnRerunFailed'])document.getElementById(b).disabled=true;
   setCancel(true);
+  startElapsedTimer();
   startEventPoll();
   const opts={provider:document.getElementById('optProvider').value,filter:'',
     failFast:document.getElementById('optFailFast').checked,embed:document.getElementById('optEmbed').checked,
@@ -836,6 +866,7 @@ window.uitestEvent=function(e){
       if(runWatchdog)clearTimeout(runWatchdog);
       totalCases=e.total||0;document.getElementById('cTotal').textContent=totalCases;
       runQueue.forEach(id=>{caseEl(id);setCaseChip(id,'pending');});
+      document.getElementById('estimatedTime').textContent=e.estimatedMs?('~'+fmtDuration(e.estimatedMs)):'—';
       logline('▶ '+e.session+' — '+totalCases+' case(s)');
       if(totalCases===0)logline('warn: no cases matched the selection');break;
     case 'case.started':
@@ -962,6 +993,8 @@ function refreshCounts(){
 }
 function finishRun(status){
   stopEventPoll();
+  stopElapsedTimer();
+  document.getElementById('elapsedTime').textContent=fmtDuration(Date.now()-runStartMs);
   runActive=false; runPaused=false;
   if(debugDetached){debugDetached=false;document.getElementById('debug-detach-bar').classList.add('hidden');}
   hideStepInspector();

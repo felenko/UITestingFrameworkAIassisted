@@ -73,7 +73,7 @@ func (r *Runner) runAssert(ctx context.Context, caseID string, a *session.Comman
 
 	// Deterministic asserts: evaluate against the UIA tree / window list (no AI).
 	if isDeterministicAssert(a.Action) {
-		r.evalDeterministic(&ar, a)
+		r.evalDeterministic(ctx, &ar, a)
 		r.logf("info", "  assert %s: %s (verdict=%v, expect=%s) [deterministic] %s",
 			assertID, ar.Status, ar.Verdict, ar.Expect, ar.RawAnswer)
 		r.publishAssert(caseID, &ar)

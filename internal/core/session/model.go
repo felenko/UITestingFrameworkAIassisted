@@ -25,6 +25,7 @@ type SessionInfo struct {
 	Description string         `yaml:"description"`
 	Application Application    `yaml:"application"`
 	Browser     *BrowserConfig `yaml:"browser"` // optional; opens a browser for web automation
+	Database    *Database      `yaml:"database"`
 	AI          AI             `yaml:"ai"`
 	Settings    Settings       `yaml:"settings"`
 
@@ -42,6 +43,29 @@ type SessionInfo struct {
 	// and a case failed. Restores session state the cases depend on (e.g. log in
 	// after a clean restart) before the failed case is retried once.
 	RecoverSteps []Step `yaml:"recoverSteps"`
+
+	// EstimatedDuration is the wall-clock time the last full run (every case
+	// selected, not cancelled) took, start to finish. The runner writes this
+	// back automatically after such a run; it is never set by hand. Used to
+	// show an ETA before/during the next run. Zero if no full run has
+	// completed yet.
+	EstimatedDuration Duration `yaml:"estimatedDuration"`
+}
+
+// Database configures a direct SQL connection used by the query_sql,
+// execute_sql, and assert_sql commands for deterministic backend checks
+// alongside the UI-driven ones. Server/Database/User/Password support
+// ${var} interpolation, so credentials can come from `variables:` or
+// credentials.yaml rather than being hard-coded here.
+type Database struct {
+	Driver                 string   `yaml:"driver"`                 // currently only "mssql"
+	Server                 string   `yaml:"server"`                 // host, host:port, or host\instance
+	Database               string   `yaml:"database"`               // database name
+	User                   string   `yaml:"user"`
+	Password               string   `yaml:"password"`
+	Encrypt                string   `yaml:"encrypt"`                // disable | false | true | mandatory (default: disable)
+	TrustServerCertificate *bool    `yaml:"trustServerCertificate"` // default true when encrypt is not "disable"
+	Timeout                Duration `yaml:"timeout"`                // connection timeout (default 15s)
 }
 
 // Application describes the program under test.
@@ -100,6 +124,12 @@ type TestCase struct {
 	Validation Validation `yaml:"validation"`
 	Teardown   []Step     `yaml:"teardown"` // legacy name; prefer cleanup
 	Cleanup    []Step     `yaml:"cleanup"`  // always runs after validation; restores state for the next case
+
+	// LastDuration is how long this case took during the last full run
+	// (docs/03). The runner writes this back automatically; it is never set
+	// by hand. Used, together with step timeouts, to estimate ETA when only
+	// a subset of cases is selected. Zero if never recorded.
+	LastDuration Duration `yaml:"lastDuration"`
 }
 
 // Step is the two-faced unit: a `human` intent plus one or more `machine`
@@ -196,7 +226,8 @@ type Command struct {
 	MS    Duration `yaml:"ms"`
 	ForAI *ForAI   `yaml:"forAI"`
 
-	// launch_app / window.
+	// launch_app / window. Path and Args are shared with execute_script (an
+	// external script file and its arguments); WorkingDir is shared too.
 	Path       string     `yaml:"path"`
 	Args       StringList `yaml:"args"`
 	WorkingDir string     `yaml:"workingDir"`
@@ -232,15 +263,25 @@ type Command struct {
 	Property string `yaml:"property"` // read_dom: which property to read — text | value | attr (default: text)
 	Script   string `yaml:"script"`   // js_exec: JavaScript expression or statement block
 
+	// Database commands (query_sql | execute_sql | assert_sql). Query runs
+	// against session.database; Params are bound as named SQL parameters
+	// (never string-concatenated) so values can't break out of the query.
+	// Column selects which result column a scalar check/store reads (default:
+	// the first column). RowCount is an exact expected row count for assert_sql.
+	Query    string            `yaml:"query"`
+	Params   map[string]string `yaml:"params"`
+	Column   string            `yaml:"column"`
+	RowCount *int              `yaml:"rowCount"`
+
 	// Identity / labelling (used mostly on assert entries).
 	ID    string `yaml:"id"`
 	Human string `yaml:"human"`
 
 	// Per-command overrides.
-	Provider string    `yaml:"provider"`
-	Timeout  Duration  `yaml:"timeout"`
-	Retries  *int      `yaml:"retries"`
-	Samples  *int      `yaml:"samples"`
+	Provider string   `yaml:"provider"`
+	Timeout  Duration `yaml:"timeout"`
+	Retries  *int     `yaml:"retries"`
+	Samples  *int     `yaml:"samples"`
 
 	// --- self-correcting actuation (cost-ordered escalation) ---
 	UIA           *UIAQuery  `yaml:"uia"`           // locate via UI Automation (Phase 2)
@@ -263,4 +304,13 @@ type Command struct {
 	// --- wait_for action ---
 	WaitCondition *Condition `yaml:"condition"` // condition to poll until true
 	Optional      bool       `yaml:"optional"`  // if true, a timeout is not an error
+
+	// --- execute_script action ---
+	// Exactly one of Script (inline) or Path (external script file) is
+	// required. Script is shared with js_exec (browser JS) — here it holds
+	// shell/PowerShell/Python source instead. Args/WorkingDir/Store/Timeout
+	// are shared with launch_app/read_text_ai and mean the same thing here.
+	Interpreter    string `yaml:"interpreter"`    // powershell | cmd | python (default: inferred from path extension, else powershell)
+	IgnoreExitCode bool   `yaml:"ignoreExitCode"` // if true, a non-zero exit code does not fail the step
+	HideWindow     bool   `yaml:"hideWindow"`     // if true, run the interpreter without a visible console window (default: false, visible)
 }

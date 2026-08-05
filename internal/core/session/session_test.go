@@ -103,6 +103,87 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func TestValidateExecuteScript(t *testing.T) {
+	base := func(cmd Command) *Session {
+		return &Session{
+			Version: 1,
+			Session: SessionInfo{Application: Application{Path: "app.exe"}},
+			TestCases: []TestCase{
+				{ID: "A", Name: "x", Steps: []Step{{Human: "h", Machine: []Command{cmd}}},
+					Validation: Validation{Human: "ok", Assert: []Command{{Action: "assert_ai", Question: "q?"}}}},
+			},
+		}
+	}
+
+	t.Run("missing script and path", func(t *testing.T) {
+		err := Validate(base(Command{Action: "execute_script"}))
+		if err == nil {
+			t.Fatal("expected error for missing script/path")
+		}
+	})
+
+	t.Run("both script and path", func(t *testing.T) {
+		err := Validate(base(Command{Action: "execute_script", Script: "Write-Output hi", Path: "run.ps1"}))
+		if err == nil {
+			t.Fatal("expected error for mutually exclusive script/path")
+		}
+	})
+
+	t.Run("bad interpreter", func(t *testing.T) {
+		err := Validate(base(Command{Action: "execute_script", Script: "echo hi", Interpreter: "ruby"}))
+		if err == nil {
+			t.Fatal("expected error for unknown interpreter")
+		}
+	})
+
+	t.Run("valid inline script", func(t *testing.T) {
+		err := Validate(base(Command{Action: "execute_script", Script: "Write-Output hi", Store: "out"}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("valid external path", func(t *testing.T) {
+		err := Validate(base(Command{Action: "execute_script", Path: "run.py", Interpreter: "python"}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestValidateVarCondition(t *testing.T) {
+	base := func(cmd Command) *Session {
+		return &Session{
+			Version: 1,
+			Session: SessionInfo{Application: Application{Path: "app.exe"}},
+			TestCases: []TestCase{
+				{ID: "A", Name: "x", Steps: []Step{{Human: "h", Machine: []Command{cmd}}},
+					Validation: Validation{Human: "ok", Assert: []Command{{Action: "assert_ai", Question: "q?"}}}},
+			},
+		}
+	}
+
+	t.Run("var condition missing name", func(t *testing.T) {
+		err := Validate(base(Command{
+			Action: "wait_for",
+			WaitCondition: &Condition{Var: &VarCondition{Equals: "done"}},
+		}))
+		if err == nil {
+			t.Fatal("expected error for var condition missing name")
+		}
+	})
+
+	t.Run("valid var condition", func(t *testing.T) {
+		err := Validate(base(Command{
+			Action: "wait_for",
+			WaitCondition: &Condition{Var: &VarCondition{Name: "status", Equals: "done"}},
+		}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
 func TestTargetScreenScalar(t *testing.T) {
 	s, err := Load(filepath.Join("..", "..", "..", "examples", "TestSessionCases.yaml"))
 	if err != nil {

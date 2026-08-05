@@ -32,6 +32,7 @@ session:                       # who/what is under test + global settings
   name: ...
   description: ...
   application: { ... }
+  database: { ... }            # optional: direct SQL connection for query_sql/execute_sql/assert_sql
   ai: { ... }
   settings: { ... }
 
@@ -108,6 +109,28 @@ session:
 > dialogs such as a "Logon failed" message box): the guard can otherwise fail to foreground the
 > parent window while its own modal child holds the foreground.
 
+### Auto-recorded: `estimatedDuration` (session) / `lastDuration` (test case)
+
+```yaml
+session:
+  estimatedDuration: 2m14s   # auto-written after the last full, uninterrupted run
+testCases:
+  - id: TC-001
+    lastDuration: 8.2s       # auto-written after the last full, uninterrupted run
+```
+
+These two fields are **written by the runner, not authored by hand**. After a run that covers
+every test case in the session and isn't cancelled or stopped early (e.g. by `failFast`), the
+runner records the actual wall-clock time back into the file — `estimatedDuration` for the whole
+session, `lastDuration` per case (§3). The GUI shows this as the "Estimated" time next to the
+live elapsed timer before/during the next run.
+
+Selecting only a subset of cases never touches these fields — a partial run can't say how long
+the *whole* session takes. Its ETA is a heuristic instead: a selected case with a recorded
+`lastDuration` uses that verbatim; a case never timed individually gets a share of
+`estimatedDuration`'s unaccounted remainder, weighted by the sum of its steps' `timeout` values
+(or `defaultStepTimeout` where unset).
+
 ### Field reference — `application`
 
 | Field | Required | Description |
@@ -128,6 +151,37 @@ session:
 | `timeout` | no | Per-question timeout. Default `30s`. |
 | `retries` | no | Retries on transient CLI/network failure. Default `1`. |
 | `samples` | no | If `>1`, ask N times and take the majority verdict. Default `1`. |
+
+### Field reference — `database`
+
+Optional direct SQL connection used by the `query_sql`, `execute_sql`, and `assert_sql`
+commands (§5) for deterministic backend checks alongside the UI-driven ones — e.g.
+confirming a value typed into the UI was actually persisted, without relying on the AI
+to read it back off a search screen.
+
+```yaml
+session:
+  database:
+    driver: mssql                    # currently only mssql
+    server: "${dbServer}"            # host, host:port, or host\instance
+    database: "VisualCasino"
+    user: "${sqlUser}"
+    password: "${sqlPass}"
+    encrypt: disable                 # disable (default) | false | true | mandatory
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `driver` | no | Only `mssql` is supported. Default `mssql`. |
+| `server` | yes | Host, `host:port`, or `host\instance` (e.g. `localhost\sqlexpress`). |
+| `database` | no | Database name to connect to. |
+| `user` / `password` | no | SQL login credentials. Prefer `${var}` referencing `variables:` or `credentials.yaml` over inline values. |
+| `encrypt` | no | `disable` (default), `false`, `true`, or `mandatory`. Defaults to `disable` since most test targets are a local/LAN SQL Server without a configured TLS certificate. |
+| `trustServerCertificate` | no | Skip TLS certificate validation. Defaults to `true` whenever `encrypt` is not `disable`. |
+| `timeout` | no | Connection timeout (default `15s`). |
+
+The connection is opened lazily on the first `query_sql`/`execute_sql`/`assert_sql` command
+and reused for the rest of the run.
 
 ### Session lifecycle hooks — `setup` / `beforeEach` / `afterEach`
 
@@ -249,6 +303,7 @@ testCases:
 | `setup` / `teardown` / `cleanup` | no | Step lists; `teardown` and `cleanup` always run, even after failure. Prefer `cleanup` for dismissing modals and resetting UI state. |
 | `steps` | yes | The ordered steps that make up the scenario (each has `human` + `machine`). |
 | `validation` | yes | The pass/fail decision: a `human` description + a machine `assert` list. |
+| `lastDuration` | no | Auto-recorded by the runner after the last full, uninterrupted run — see §2 "Auto-recorded" above. Never set by hand. |
 
 ---
 
@@ -532,6 +587,128 @@ Harvested locators start as unapproved candidates; review them with
 `uitest locators <session.yaml>` (`--approve`, `--approve-all`, `--rm`). Commit the
 `.locators.yaml` next to the session so locator churn is visible in version control.
 
+### Scripting: `execute_script`
+
+Runs a PowerShell, `cmd`, or Python script — inline or from an external file — and can
+capture its stdout into a variable via `store:`. Every variable currently in the bag
+(session `variables:`, `credentials.yaml`, and anything already `store:`d) is passed to
+the child process as `UITEST_VAR_<name>` environment variables, so scripts can read
+credentials without them appearing in argv or process listings.
+
+```yaml
+# Inline PowerShell, capturing stdout into a variable:
+- human: "Generate a unique order id"
+  machine:
+    action: execute_script
+    interpreter: powershell        # powershell (default) | cmd | python
+    script: |
+      $id = [guid]::NewGuid().ToString().Substring(0,8)
+      Write-Output $id
+    store: orderId
+
+# ...used later as:
+- human: "Type the generated order id"
+  machine:
+    action: type_text
+    text: "${orderId}"
+
+# Inline Python:
+- human: "Compute a checksum"
+  machine:
+    action: execute_script
+    interpreter: python
+    script: |
+      import hashlib
+      print(hashlib.sha256(b"${orderId}").hexdigest()[:8])
+    store: checksum
+
+# External script file with arguments (interpreter inferred from the extension):
+- human: "Seed the test database"
+  machine:
+    action: execute_script
+    path: "scripts/seed-db.ps1"
+    args: ["${dbServer}", "${orderId}"]
+    workingDir: "scripts"
+    timeout: 60s
+    ignoreExitCode: false           # default: a non-zero exit fails the step
+    hideWindow: false               # default: interpreter console stays visible
+```
+
+`script` and `path` are mutually exclusive — exactly one is required. `timeout` defaults
+to 30s. Set `ignoreExitCode: true` when a script's exit code is informational only (its
+stdout is still captured via `store:` either way). Set `hideWindow: true` to suppress the
+interpreter's console window (e.g. a long-running or noisy script you don't need to watch);
+it defaults to `false` since scripts sometimes expect to be visible or interacted with.
+
+### Database: `query_sql`, `execute_sql`, `assert_sql`
+
+Run SQL directly against `session.database` (see §2 above) instead of relying on the AI to
+read a value back off the UI. `params:` binds values as **named SQL parameters** (never
+string-concatenated into the query text), so test values can't break out of the query.
+
+```yaml
+# query_sql: run a SELECT and capture the first row's value into a variable.
+- human: "Look up the dispatch type count"
+  machine:
+    action: query_sql
+    query: "SELECT COUNT(*) AS n FROM DispatchTypes"
+    store: dispatchTypeCount     # first column of the first row, as a string
+
+# ...with a named parameter and an explicit column:
+- human: "Look up the patron ID for the test patron"
+  machine:
+    action: query_sql
+    query: "SELECT PatronID, Name FROM Patrons WHERE Name = @name"
+    params: { name: "${patronName}" }
+    column: PatronID              # which column to store (default: the first)
+    store: patronId
+
+# execute_sql: run a non-query statement (INSERT/UPDATE/DELETE/DDL).
+- human: "Seed a test row"
+  machine:
+    action: execute_sql
+    query: "DELETE FROM Patrons WHERE Name = @name"
+    params: { name: "${patronName}" }
+    store: rowsDeleted            # optional: rows affected, as a string
+
+# assert_sql: deterministic pass/fail against a query's result (usable in
+# validation.assert, or mid-scenario inside a step's machine list).
+validation:
+  human: "The Other Arrival name typed in the UI was persisted to the database."
+  assert:
+    - action: assert_sql
+      query: "SELECT TOP 1 DispatchGuid FROM Dispatches WHERE OtherArrivalName = @name"
+      params: { name: "${otherArrivalTestName}" }
+      expect: yes                 # yes = at least one row returned (default check)
+
+    - human: "Exactly one matching row exists"
+      action: assert_sql
+      query: "SELECT DispatchGuid FROM Dispatches WHERE OtherArrivalName = @name"
+      params: { name: "${otherArrivalTestName}" }
+      rowCount: 1                 # exact row count
+
+    - human: "The looked-up status column has the expected value"
+      action: assert_sql
+      query: "SELECT DispatchStatus FROM Dispatches WHERE OtherArrivalName = @name"
+      params: { name: "${otherArrivalTestName}" }
+      column: DispatchStatus      # default: first column
+      equals: "Open"              # or: contains: "Op"
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `query` | yes | The SQL statement to run. |
+| `params` | no | Named parameters bound into the query (map of name → value, `${var}` expanded). |
+| `store` | no (`query_sql`/`execute_sql`) | Variable to store the result in: `query_sql` stores the checked column of the first row; `execute_sql` stores rows-affected. |
+| `column` | no | Which result column a scalar `store`/`equals`/`contains` check reads. Default: the first column. |
+| `rowCount` | no (`assert_sql`) | The query must return exactly this many rows. |
+| `equals` / `contains` | no (`assert_sql`) | The checked column's value must equal / contain this. |
+| `expect` | no (`assert_sql`) | `yes` (default) or `no`. With none of `rowCount`/`equals`/`contains` set, the check is simply "rows were returned"; `expect` flips that (and any of the other checks) the same way it does for `assert_window`/`assert_element`. |
+
+`query_sql` errors if `store` is set but the query returns no rows (a missing row is
+usually a bug, not a valid "empty" result) — use `assert_sql` with `expect: no` if the
+absence of a row is itself what you're checking.
+
 ## 6. Targets (recap)
 
 | Form | Use | Example |
@@ -568,9 +745,20 @@ variables:
     text: "${greeting}"
 ```
 
-- Interpolation works in `text`, `question`, `save`, and string fields of `target`.
-- `read_text_ai ... store:` adds run-time variables.
+- Interpolation (`${name}`) works across most command string fields — targets, text,
+  questions, DOM selectors/values, script text/args/paths, and more. Unknown names are
+  left untouched (so typos are visible) and fall back to OS environment variables.
+- `store:` adds run-time variables from several sources: `read_text_ai` (an AI answer),
+  `read_dom`/`js_exec` (a DOM value / JS result), and `execute_script` (a script's
+  stdout, trimmed).
 - Built-ins: `${session.outDir}`, `${case.id}`, `${step.index}`, `${timestamp}`.
+- A `var` condition rung (usable in `waitBefore`/`verify`/`wait_for`/`repeat while|until`)
+  checks a variable's value without any I/O — the cheapest rung, evaluated first:
+  `until: { var: { name: status, equals: done } }`. Sub-fields: `name` (required),
+  `equals`, `contains`, `exists` (true = must be set and non-empty).
+- `execute_script` also injects the full variable bag into the child process as
+  `UITEST_VAR_<name>` environment variables (see §5 Scripting) — useful for passing
+  secrets without putting them in argv.
 
 ---
 
@@ -596,7 +784,8 @@ The runner rejects a session (exit `2`) when:
 - A `machine` command lacks `action` or uses an unknown `action`.
 - `validation` lacks `human` or a non-empty `assert` list.
 - A command is missing required arguments (e.g., `mouse_click` without a point `target`,
-  `assert_ai` without `question`).
+  `assert_ai` without `question`, `query_sql`/`execute_sql`/`assert_sql` without `query`).
+- A `query_sql`/`execute_sql`/`assert_sql` command is used but `session.database` is not configured.
 - `expect` is not `yes`/`no`, `provider` is not a known provider, or a duration is malformed.
 
 `uitest validate <session.yaml>` performs all of the above without launching anything.
