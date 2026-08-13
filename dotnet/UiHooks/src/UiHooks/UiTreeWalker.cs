@@ -77,6 +77,45 @@ public sealed class UiTreeWalker
         return accessor.GetSelected?.Invoke(node);
     }
 
+    /// <summary>
+    /// Returns the dropdown/list option strings for <paramref name="id"/>, or <c>null</c>
+    /// when the control type has no options accessor (not a selector). The strings are the
+    /// same form <see cref="Set"/> matches against.
+    /// </summary>
+    public IReadOnlyList<string>? GetOptions(UiSnapshotResult snapshot, string id)
+    {
+        var (node, _, accessor) = Resolve(snapshot, id);
+        return accessor.GetOptions?.Invoke(node);
+    }
+
+    /// <summary>
+    /// Returns the full columns/rows/selection for a list-like control (ListView,
+    /// DataGridView, WPF ListView+GridView, DataGrid), or <c>null</c> when the control type has
+    /// no row accessor. Unlike <see cref="ElementSnapshot.RowCount"/>, this materializes every
+    /// cell's display text, so it is a separate on-demand call rather than part of every walk.
+    /// </summary>
+    public ListData? GetListData(UiSnapshotResult snapshot, string id)
+    {
+        var (node, _, accessor) = Resolve(snapshot, id);
+        return accessor.GetListData?.Invoke(node);
+    }
+
+    /// <summary>
+    /// Replaces the current row selection on a list-like control with <paramref name="indices"/>.
+    /// Returns <c>false</c> when the control type has no row-selection setter (not a list).
+    /// </summary>
+    public bool SetSelectedRows(UiSnapshotResult snapshot, string id, IReadOnlyList<int> indices)
+    {
+        var (node, _, accessor) = Resolve(snapshot, id);
+        if (accessor.SetSelectedRowIndices is null)
+        {
+            return false;
+        }
+
+        accessor.SetSelectedRowIndices(node, indices);
+        return true;
+    }
+
     private static (object Node, UiFramework Framework, ControlAccessor Accessor) Resolve(UiSnapshotResult snapshot, string id)
     {
         if (!snapshot.LiveElementsById.TryGetValue(id, out var node))
@@ -84,7 +123,7 @@ public sealed class UiTreeWalker
             throw new KeyNotFoundException($"No element with id '{id}' in this snapshot.");
         }
 
-        var framework = node is Control ? UiFramework.WinForms : UiFramework.Wpf;
+        var framework = node is Control or ToolStripItem ? UiFramework.WinForms : UiFramework.Wpf;
         return (node, framework, AccessorResolver.Resolve(node.GetType(), framework));
     }
 
@@ -157,6 +196,20 @@ public sealed class UiTreeWalker
                 snapshot.Children.Add(BuildWinForms(child, ChildId(child, id, index), live));
                 index++;
             }
+
+            // ToolStrip/MenuStrip/StatusStrip items (ToolStripButton, ToolStripMenuItem, ...)
+            // live in a separate Items collection (ToolStripItemCollection) — ToolStripItem
+            // isn't even a Control, so node.Controls above never sees them. Without this they
+            // were invisible to the walker entirely: a ToolStrip/MenuStrip subclass showed up
+            // as a childless leaf no matter how many buttons/menu items it actually held.
+            if (node is ToolStrip toolStrip)
+            {
+                foreach (ToolStripItem item in toolStrip.Items)
+                {
+                    snapshot.Children.Add(BuildToolStripItem(item, ChildId(item, id, index), live));
+                    index++;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -166,10 +219,50 @@ public sealed class UiTreeWalker
         return snapshot;
     }
 
+    /// <summary>
+    /// Walks a <see cref="ToolStripItem"/> (a ToolStrip/MenuStrip/StatusStrip's button, menu
+    /// item, label, embedded combo/text box, ...) and, for <see cref="ToolStripDropDownItem"/>
+    /// subclasses (ToolStripMenuItem, ToolStripDropDownButton, ToolStripSplitButton), recurses
+    /// into its own nested <c>DropDownItems</c> — the same "items collection, not Controls"
+    /// shape one level deeper, for cascading submenus.
+    /// </summary>
+    private ElementSnapshot BuildToolStripItem(ToolStripItem item, string id, Dictionary<string, object> live)
+    {
+        Register(live, id, item);
+
+        var accessor = AccessorResolver.Resolve(item.GetType(), UiFramework.WinForms);
+        var snapshot = MakeSnapshot(id, item, UiFramework.WinForms, accessor);
+        if (accessor.Ignore)
+        {
+            return snapshot;
+        }
+
+        try
+        {
+            if (item is ToolStripDropDownItem dropDownItem)
+            {
+                var index = 0;
+                foreach (ToolStripItem child in dropDownItem.DropDownItems)
+                {
+                    snapshot.Children.Add(BuildToolStripItem(child, ChildId(child, id, index), live));
+                    index++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Log("UiTreeWalker", $"Failed to enumerate ToolStripItem children of '{id}'", ex);
+        }
+
+        return snapshot;
+    }
+
     private ElementSnapshot MakeSnapshot(string id, object node, UiFramework framework, ControlAccessor accessor)
     {
         string? value = null;
         bool? selected = null;
+        int? rowCount = null;
+        int? columnCount = null;
 
         if (!accessor.Ignore)
         {
@@ -177,6 +270,8 @@ public sealed class UiTreeWalker
             {
                 value = accessor.GetValue?.Invoke(node);
                 selected = accessor.GetSelected?.Invoke(node);
+                rowCount = accessor.RowCount?.Invoke(node);
+                columnCount = accessor.ColumnCount?.Invoke(node);
             }
             catch (Exception ex)
             {
@@ -192,7 +287,9 @@ public sealed class UiTreeWalker
             Value = value,
             IsEnabled = GetEnabled(node),
             IsVisible = GetVisible(node),
-            IsSelected = selected
+            IsSelected = selected,
+            RowCount = rowCount,
+            ColumnCount = columnCount
         };
     }
 
@@ -222,6 +319,10 @@ public sealed class UiTreeWalker
         {
             return control.Name;
         }
+        else if (node is ToolStripItem { Name.Length: > 0 } toolStripItem)
+        {
+            return toolStripItem.Name;
+        }
 
         return fallback;
     }
@@ -230,6 +331,7 @@ public sealed class UiTreeWalker
     {
         UIElement element => element.IsEnabled,
         Control control => control.Enabled,
+        ToolStripItem item => item.Enabled,
         _ => true
     };
 
@@ -237,6 +339,7 @@ public sealed class UiTreeWalker
     {
         UIElement element => element.Visibility == Visibility.Visible,
         Control control => control.Visible,
+        ToolStripItem item => item.Visible,
         _ => true
     };
 }

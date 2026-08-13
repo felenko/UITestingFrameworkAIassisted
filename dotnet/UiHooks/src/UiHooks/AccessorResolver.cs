@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Windows;
@@ -53,7 +55,10 @@ internal static class AccessorResolver
                 : baseAccessor.Click,
             GetSelected = hookAttribute.SelectedProperty is { } selectedProp
                 ? BuildBoolPropertyGetter(type, selectedProp)
-                : baseAccessor.GetSelected
+                : baseAccessor.GetSelected,
+            GetOptions = hookAttribute.OptionsProperty is { } optionsProp
+                ? BuildOptionsGetter(type, optionsProp)
+                : baseAccessor.GetOptions
         };
     }
 
@@ -101,6 +106,40 @@ internal static class AccessorResolver
     {
         var property = RequireProperty(type, propertyName);
         return instance => property.GetValue(instance) as bool?;
+    }
+
+    private static Func<object, IReadOnlyList<string>> BuildOptionsGetter(Type type, string propertyName)
+    {
+        var property = RequireProperty(type, propertyName);
+        return instance =>
+        {
+            var raw = property.GetValue(instance);
+            if (raw is null)
+            {
+                return Array.Empty<string>();
+            }
+
+            if (raw is string text)
+            {
+                return new[] { text };
+            }
+
+            if (raw is IEnumerable enumerable)
+            {
+                var values = new List<string>();
+                foreach (var item in enumerable)
+                {
+                    if (item is not null)
+                    {
+                        values.Add(item.ToString() ?? string.Empty);
+                    }
+                }
+
+                return values;
+            }
+
+            return new[] { raw.ToString() ?? string.Empty };
+        };
     }
 
     private static Action<object> BuildMethodInvoker(Type type, string methodName)

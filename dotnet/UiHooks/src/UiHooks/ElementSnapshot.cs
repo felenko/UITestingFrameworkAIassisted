@@ -16,5 +16,12 @@ public sealed class ElementSnapshot
     public bool IsEnabled { get; init; }
     public bool IsVisible { get; init; }
     public bool? IsSelected { get; init; }
+
+    /// <summary>Cheap row/column counts for list-like controls (ListView, DataGridView, WPF
+    /// ListView+GridView, DataGrid); <c>null</c> for controls with no row accessor. Full cell
+    /// text is not embedded here — use the <c>rows</c> pipe op / <see cref="UiTreeWalker.GetListData"/>.</summary>
+    public int? RowCount { get; init; }
+    public int? ColumnCount { get; init; }
+
     public List<ElementSnapshot> Children { get; init; } = new();
 }

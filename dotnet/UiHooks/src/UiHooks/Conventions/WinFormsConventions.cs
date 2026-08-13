@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -48,7 +50,8 @@ internal static class WinFormsConventions
             {
                 GetValue = GetSelectedItemText,
                 SetValue = SetListControlValue,
-                GetSelected = o => GetSelectedIndex(o) >= 0
+                GetSelected = o => GetSelectedIndex(o) >= 0,
+                GetOptions = GetListControlOptions
             };
         }
 
@@ -61,13 +64,178 @@ internal static class WinFormsConventions
             };
         }
 
+        if (typeof(TabControl).IsAssignableFrom(type))
+        {
+            return new ControlAccessor
+            {
+                GetValue = o => ((TabControl)o).SelectedTab?.Text,
+                SetValue = SetTabControlValue,
+                GetSelected = o => ((TabControl)o).SelectedIndex >= 0,
+                GetOptions = GetTabControlOptions
+            };
+        }
+
+        // Covers every ToolStripItem subtype uniformly (ToolStripButton, ToolStripMenuItem,
+        // ToolStripLabel, ToolStripDropDownButton, ToolStripSplitButton, the ToolStripComboBox/
+        // ToolStripTextBox wrappers, ...): Text/Enabled/Visible and PerformClick() are declared
+        // directly on the ToolStripItem base class itself, so one branch is enough — no need for
+        // ButtonBase-style per-subtype handling the way WPF needs.
+        if (typeof(ToolStripItem).IsAssignableFrom(type))
+        {
+            return new ControlAccessor
+            {
+                GetValue = o => ((ToolStripItem)o).Text,
+                SetValue = (o, v) => ((ToolStripItem)o).Text = v ?? string.Empty,
+                Click = o => ((ToolStripItem)o).PerformClick()
+            };
+        }
+
+        if (typeof(ListView).IsAssignableFrom(type))
+        {
+            return new ControlAccessor
+            {
+                RowCount = o => ((ListView)o).Items.Count,
+                ColumnCount = o => ((ListView)o).Columns.Count,
+                GetListData = GetListViewData,
+                SetSelectedRowIndices = SetListViewSelectedIndices
+            };
+        }
+
+        if (typeof(DataGridView).IsAssignableFrom(type))
+        {
+            return new ControlAccessor
+            {
+                RowCount = o => DataGridRowCount((DataGridView)o),
+                ColumnCount = o => ((DataGridView)o).Columns.Count,
+                GetListData = GetDataGridViewData,
+                SetSelectedRowIndices = SetDataGridViewSelectedIndices
+            };
+        }
+
         return null;
+    }
+
+    /// <summary>Column headers, per-row cell text, and selected indices for a <see cref="ListView"/>.
+    /// Non-Details views (no columns) fall back to one cell per item (<see cref="ListViewItem.Text"/>).</summary>
+    private static ListData GetListViewData(object o)
+    {
+        var listView = (ListView)o;
+        var columns = new List<string>(listView.Columns.Count);
+        foreach (ColumnHeader column in listView.Columns)
+        {
+            columns.Add(column.Text);
+        }
+
+        var rows = new List<IReadOnlyList<string>>(listView.Items.Count);
+        foreach (ListViewItem item in listView.Items)
+        {
+            if (columns.Count == 0)
+            {
+                rows.Add(new[] { item.Text });
+                continue;
+            }
+
+            var cells = new List<string>(columns.Count);
+            for (var i = 0; i < columns.Count; i++)
+            {
+                cells.Add(i < item.SubItems.Count ? item.SubItems[i].Text : string.Empty);
+            }
+
+            rows.Add(cells);
+        }
+
+        var selected = new List<int>(listView.SelectedIndices.Count);
+        foreach (int index in listView.SelectedIndices)
+        {
+            selected.Add(index);
+        }
+
+        return new ListData { Columns = columns, Rows = rows, SelectedIndices = selected };
+    }
+
+    private static void SetListViewSelectedIndices(object o, IReadOnlyList<int> indices)
+    {
+        var listView = (ListView)o;
+        foreach (ListViewItem item in listView.Items)
+        {
+            item.Selected = false;
+        }
+
+        foreach (var index in indices)
+        {
+            if (index >= 0 && index < listView.Items.Count)
+            {
+                listView.Items[index].Selected = true;
+            }
+        }
+    }
+
+    /// <summary>Row count excluding the trailing "new row" placeholder WinForms adds when
+    /// <see cref="DataGridView.AllowUserToAddRows"/> is true.</summary>
+    private static int DataGridRowCount(DataGridView grid)
+    {
+        var count = grid.Rows.Count;
+        if (count > 0 && grid.Rows[count - 1].IsNewRow)
+        {
+            count--;
+        }
+
+        return count;
+    }
+
+    private static ListData GetDataGridViewData(object o)
+    {
+        var grid = (DataGridView)o;
+        var columns = new List<string>(grid.Columns.Count);
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            columns.Add(column.HeaderText);
+        }
+
+        var rows = new List<IReadOnlyList<string>>();
+        foreach (DataGridViewRow row in grid.Rows)
+        {
+            if (row.IsNewRow)
+            {
+                continue;
+            }
+
+            var cells = new List<string>(row.Cells.Count);
+            foreach (DataGridViewCell cell in row.Cells)
+            {
+                cells.Add(cell.Value?.ToString() ?? string.Empty);
+            }
+
+            rows.Add(cells);
+        }
+
+        var selected = new List<int>();
+        foreach (DataGridViewRow row in grid.SelectedRows)
+        {
+            selected.Add(row.Index);
+        }
+
+        selected.Sort();
+        return new ListData { Columns = columns, Rows = rows, SelectedIndices = selected };
+    }
+
+    private static void SetDataGridViewSelectedIndices(object o, IReadOnlyList<int> indices)
+    {
+        var grid = (DataGridView)o;
+        grid.ClearSelection();
+        foreach (var index in indices)
+        {
+            if (index >= 0 && index < grid.Rows.Count && !grid.Rows[index].IsNewRow)
+            {
+                grid.Rows[index].Selected = true;
+            }
+        }
     }
 
     private static string? GetSelectedItemText(object o) => o switch
     {
-        ComboBox comboBox => comboBox.SelectedItem?.ToString(),
-        ListBox listBox => listBox.SelectedItem?.ToString(),
+        ComboBox comboBox => comboBox.SelectedIndex >= 0 ? comboBox.GetItemText(comboBox.SelectedItem) : null,
+        ListBox listBox => listBox.SelectedIndex >= 0 ? listBox.GetItemText(listBox.SelectedItem) : null,
         _ => null
     };
 
@@ -78,38 +246,74 @@ internal static class WinFormsConventions
         _ => -1
     };
 
+    private static IReadOnlyList<string> GetListControlOptions(object o) => o switch
+    {
+        ComboBox comboBox => ItemTexts(comboBox, comboBox.Items),
+        ListBox listBox => ItemTexts(listBox, listBox.Items),
+        _ => Array.Empty<string>()
+    };
+
+    private static IReadOnlyList<string> ItemTexts(ListControl control, IEnumerable items)
+    {
+        var values = new List<string>();
+        foreach (var item in items)
+        {
+            values.Add(control.GetItemText(item) ?? string.Empty);
+        }
+
+        return values;
+    }
+
     private static void SetListControlValue(object o, string? value)
     {
         switch (o)
         {
             case ComboBox comboBox:
-                SetSelectedItem(comboBox.Items, value, item => comboBox.SelectedItem = item);
+                SelectMatching(comboBox, comboBox.Items, value, item => comboBox.SelectedItem = item);
                 break;
             case ListBox listBox:
-                SetSelectedItem(listBox.Items, value, item => listBox.SelectedItem = item);
+                SelectMatching(listBox, listBox.Items, value, item => listBox.SelectedItem = item);
                 break;
         }
     }
 
-    private static void SetSelectedItem(ComboBox.ObjectCollection items, string? value, Action<object> select)
+    private static void SelectMatching(ListControl control, IEnumerable items, string? value, Action<object> select)
     {
         foreach (var item in items)
         {
-            if (string.Equals(item?.ToString(), value, StringComparison.Ordinal))
+            if (item is null)
             {
-                select(item!);
+                continue;
+            }
+
+            if (string.Equals(control.GetItemText(item), value, StringComparison.Ordinal))
+            {
+                select(item);
                 return;
             }
         }
     }
 
-    private static void SetSelectedItem(ListBox.ObjectCollection items, string? value, Action<object> select)
+    private static IReadOnlyList<string> GetTabControlOptions(object o)
     {
-        foreach (var item in items)
+        var tabControl = (TabControl)o;
+        var values = new List<string>(tabControl.TabPages.Count);
+        foreach (TabPage page in tabControl.TabPages)
         {
-            if (string.Equals(item?.ToString(), value, StringComparison.Ordinal))
+            values.Add(page.Text);
+        }
+
+        return values;
+    }
+
+    private static void SetTabControlValue(object o, string? value)
+    {
+        var tabControl = (TabControl)o;
+        foreach (TabPage page in tabControl.TabPages)
+        {
+            if (string.Equals(page.Text, value, StringComparison.Ordinal))
             {
-                select(item!);
+                tabControl.SelectedTab = page;
                 return;
             }
         }

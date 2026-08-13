@@ -19,6 +19,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        WpfListView.Items.Add(new DemoPerson { Name = "Alice", Role = "Dealer" });
+        WpfListView.Items.Add(new DemoPerson { Name = "Bob", Role = "Pit Boss" });
         HybridHost.Content = BuildHybridSubtree();
         UiHookServer.StartIfEnabled(() => this);
     }
@@ -46,11 +48,32 @@ public partial class MainWindow : Window
         };
         winFormsButton.Click += (_, _) => StatusText.Text = "WinForms button clicked.";
 
+        var winFormsListView = new WinForms.ListView
+        {
+            Name = "WinFormsListView",
+            View = WinForms.View.Details,
+            Dock = WinForms.DockStyle.Fill
+        };
+        winFormsListView.Columns.Add("Name");
+        winFormsListView.Columns.Add("Role");
+        winFormsListView.Items.Add(new WinForms.ListViewItem(new[] { "Carol", "Dealer" }));
+        winFormsListView.Items.Add(new WinForms.ListViewItem(new[] { "Dave", "Pit Boss" }));
+
         var winFormsPanel = new WinForms.Panel { Name = "WinFormsPanel", Dock = WinForms.DockStyle.Fill };
-        // Docked-Top controls stack in reverse add order, so add the button last to end up on top.
+        // Fill-docked control goes in first so the Top-docked ones below still carve their
+        // space out of it; docked-Top controls then stack in reverse add order, so the button
+        // is added last to end up on top.
+        winFormsPanel.Controls.Add(winFormsListView);
         winFormsPanel.Controls.Add(innerElementHost);
         winFormsPanel.Controls.Add(winFormsButton);
 
         return new WindowsFormsHost { Child = winFormsPanel };
     }
+}
+
+/// <summary>Demo row type for <c>WpfListView</c>'s <c>DisplayMemberBinding</c> columns.</summary>
+public sealed class DemoPerson
+{
+    public string Name { get; init; } = "";
+    public string Role { get; init; } = "";
 }

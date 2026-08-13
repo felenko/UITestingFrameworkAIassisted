@@ -21,7 +21,24 @@
                  AutomationProperties.AutomationId="WpfTextBox"
                  Width="220" HorizontalAlignment="Left" Margin="0,0,0,8"/>
 
-        <TextBlock Text="Hybrid subtree: WPF window -&gt; WindowsFormsHost -&gt; WinForms Panel -&gt; (WinForms Button, ElementHost -&gt; WPF TextBox)"
+        <ComboBox x:Name="WpfComboBox" AutomationProperties.AutomationId="WpfComboBox"
+                  Width="220" HorizontalAlignment="Left" Margin="0,0,0,8">
+            <ComboBoxItem Content="Dealer" IsSelected="True"/>
+            <ComboBoxItem Content="Pit Boss"/>
+            <ComboBoxItem Content="Supervisor"/>
+        </ComboBox>
+
+        <ListView x:Name="WpfListView" AutomationProperties.AutomationId="WpfListView"
+                  Height="80" Margin="0,0,0,8" SelectionMode="Extended">
+            <ListView.View>
+                <GridView>
+                    <GridViewColumn Header="Name" DisplayMemberBinding="{Binding Name}"/>
+                    <GridViewColumn Header="Role" DisplayMemberBinding="{Binding Role}"/>
+                </GridView>
+            </ListView.View>
+        </ListView>
+
+        <TextBlock Text="Hybrid subtree: WPF window -&gt; WindowsFormsHost -&gt; WinForms Panel -&gt; (WinForms ListView, WinForms Button, ElementHost -&gt; WPF TextBox)"
                    TextWrapping="Wrap" Margin="0,0,0,4"/>
         <Border BorderBrush="Gray" BorderThickness="1" Height="110">
             <ContentControl x:Name="HybridHost"/>

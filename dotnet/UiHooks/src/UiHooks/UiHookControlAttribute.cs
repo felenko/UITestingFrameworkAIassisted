@@ -21,6 +21,12 @@ public sealed class UiHookControlAttribute : Attribute
     /// <summary>Name of the property used for IsSelected/Checked-equivalent state. Null means "not selectable".</summary>
     public string? SelectedProperty { get; init; }
 
+    /// <summary>
+    /// Name of a property that enumerates dropdown/list options (an <c>IEnumerable</c>).
+    /// Each item is converted with <c>ToString()</c>. Null means "use convention fallback".
+    /// </summary>
+    public string? OptionsProperty { get; init; }
+
     /// <summary>When true, the walker emits no snapshot for this control and does not descend into its children.</summary>
     public bool Ignore { get; init; }
 }
