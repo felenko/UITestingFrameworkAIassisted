@@ -30,14 +30,20 @@ public sealed class UiTreeWalker
     public UiSnapshotResult WalkWpf(DependencyObject root)
     {
         var live = new Dictionary<string, object>();
-        var snapshot = BuildWpf(root, ResolveId(root, root.GetType().Name), live);
+        var ambiguousIds = new HashSet<string>();
+        var rootId = ResolveId(root, root.GetType().Name);
+        var snapshot = BuildWpf(root, rootId, rootId, "Application", live, ambiguousIds);
+        MarkUniqueIds(snapshot);
         return new UiSnapshotResult { Root = snapshot, LiveElementsById = live };
     }
 
     public UiSnapshotResult WalkWinForms(Control root)
     {
         var live = new Dictionary<string, object>();
-        var snapshot = BuildWinForms(root, ResolveId(root, root.GetType().Name), live);
+        var ambiguousIds = new HashSet<string>();
+        var rootId = ResolveId(root, root.GetType().Name);
+        var snapshot = BuildWinForms(root, rootId, rootId, "Application", live, ambiguousIds);
+        MarkUniqueIds(snapshot);
         return new UiSnapshotResult { Root = snapshot, LiveElementsById = live };
     }
 
@@ -127,23 +133,26 @@ public sealed class UiTreeWalker
         return (node, framework, AccessorResolver.Resolve(node.GetType(), framework));
     }
 
-    private ElementSnapshot BuildWpf(DependencyObject node, string id, Dictionary<string, object> live)
+    private ElementSnapshot BuildWpf(DependencyObject node, string id, string path, string inheritedRegion,
+        Dictionary<string, object> live, HashSet<string> ambiguousIds)
     {
-        Register(live, id, node);
+        Register(live, id, path, node, ambiguousIds);
+        var region = ResolveRegion(node, id, inheritedRegion);
 
         if (node is WindowsFormsHost host)
         {
-            var hostSnapshot = MakeSnapshot(id, node, UiFramework.Wpf, AccessorResolver.Resolve(node.GetType(), UiFramework.Wpf));
+            var hostSnapshot = MakeSnapshot(id, path, region, node, UiFramework.Wpf, AccessorResolver.Resolve(node.GetType(), UiFramework.Wpf));
             if (host.Child is { } child)
             {
-                hostSnapshot.Children.Add(BuildWinForms(child, ChildId(child, id, 0), live));
+                var childId = ChildId(child, 0);
+                hostSnapshot.Children.Add(BuildWinForms(child, childId, ChildPath(path, childId, 0), region, live, ambiguousIds));
             }
 
             return hostSnapshot;
         }
 
         var accessor = AccessorResolver.Resolve(node.GetType(), UiFramework.Wpf);
-        var snapshot = MakeSnapshot(id, node, UiFramework.Wpf, accessor);
+        var snapshot = MakeSnapshot(id, path, region, node, UiFramework.Wpf, accessor);
         if (accessor.Ignore)
         {
             return snapshot;
@@ -155,7 +164,60 @@ public sealed class UiTreeWalker
             for (var i = 0; i < childCount; i++)
             {
                 var child = VisualTreeHelper.GetChild(node, i);
-                snapshot.Children.Add(BuildWpf(child, ChildId(child, id, i), live));
+                var childId = ChildId(child, i);
+                snapshot.Children.Add(BuildWpf(child, childId, ChildPath(path, childId, i), region, live, ambiguousIds));
+            }
+
+            var semanticIndex = childCount;
+
+            // A WPF ContextMenu is rendered in a separate Popup window, so it is
+            // not a visual child of the control that owns it (and is normally not
+            // in any visual tree at all until the user opens it).  It still forms
+            // part of the user-facing command structure.  Attach the definition
+            // beneath its owner so crawlers can discover such commands as
+            // "Create SIN Alert" and "New Daily Log" without first guessing a
+            // right-click gesture.
+            if (node is FrameworkElement { ContextMenu: { } contextMenu } &&
+                !ReferenceEquals(node, contextMenu))
+            {
+                var childId = ChildId(contextMenu, semanticIndex);
+                snapshot.Children.Add(BuildWpf(contextMenu, childId,
+                    ChildPath(path, childId, semanticIndex), region, live, ambiguousIds));
+                semanticIndex++;
+            }
+
+            // MenuItem children also live in Items rather than the visual tree
+            // while their submenu is closed. ContextMenu uses the same shape at
+            // its first level. Limit this explicit Items walk to menu controls;
+            // walking every ItemsControl would duplicate virtualized lists and
+            // combo-box item containers.
+            if (node is System.Windows.Controls.Menu or
+                System.Windows.Controls.ContextMenu or
+                System.Windows.Controls.MenuItem)
+            {
+                var items = ((System.Windows.Controls.ItemsControl)node).Items;
+                foreach (var item in items)
+                {
+                    if (item is not DependencyObject child)
+                    {
+                        continue;
+                    }
+
+                    // A loaded top-level Menu often realizes its items into
+                    // an ItemsPresenter, so the visual walk above has already
+                    // emitted the exact same MenuItem object. Closed submenus
+                    // and unrendered menus are not visual descendants and still
+                    // need the explicit Items walk.
+                    if (IsVisualDescendant(node, child))
+                    {
+                        continue;
+                    }
+
+                    var childId = ChildId(child, semanticIndex);
+                    snapshot.Children.Add(BuildWpf(child, childId,
+                        ChildPath(path, childId, semanticIndex), region, live, ambiguousIds));
+                    semanticIndex++;
+                }
             }
         }
         catch (Exception ex)
@@ -166,23 +228,49 @@ public sealed class UiTreeWalker
         return snapshot;
     }
 
-    private ElementSnapshot BuildWinForms(Control node, string id, Dictionary<string, object> live)
+    private static bool IsVisualDescendant(DependencyObject ancestor, DependencyObject candidate)
     {
-        Register(live, id, node);
+        DependencyObject? current = candidate;
+        while (current is not null)
+        {
+            if (ReferenceEquals(current, ancestor))
+            {
+                return true;
+            }
+
+            try
+            {
+                current = VisualTreeHelper.GetParent(current);
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private ElementSnapshot BuildWinForms(Control node, string id, string path, string inheritedRegion,
+        Dictionary<string, object> live, HashSet<string> ambiguousIds)
+    {
+        Register(live, id, path, node, ambiguousIds);
+        var region = ResolveRegion(node, id, inheritedRegion);
 
         if (node is ElementHost host)
         {
-            var hostSnapshot = MakeSnapshot(id, node, UiFramework.WinForms, AccessorResolver.Resolve(node.GetType(), UiFramework.WinForms));
+            var hostSnapshot = MakeSnapshot(id, path, region, node, UiFramework.WinForms, AccessorResolver.Resolve(node.GetType(), UiFramework.WinForms));
             if (host.Child is { } child)
             {
-                hostSnapshot.Children.Add(BuildWpf(child, ChildId(child, id, 0), live));
+                var childId = ChildId(child, 0);
+                hostSnapshot.Children.Add(BuildWpf(child, childId, ChildPath(path, childId, 0), region, live, ambiguousIds));
             }
 
             return hostSnapshot;
         }
 
         var accessor = AccessorResolver.Resolve(node.GetType(), UiFramework.WinForms);
-        var snapshot = MakeSnapshot(id, node, UiFramework.WinForms, accessor);
+        var snapshot = MakeSnapshot(id, path, region, node, UiFramework.WinForms, accessor);
         if (accessor.Ignore)
         {
             return snapshot;
@@ -193,7 +281,8 @@ public sealed class UiTreeWalker
             var index = 0;
             foreach (Control child in node.Controls)
             {
-                snapshot.Children.Add(BuildWinForms(child, ChildId(child, id, index), live));
+                var childId = ChildId(child, index);
+                snapshot.Children.Add(BuildWinForms(child, childId, ChildPath(path, childId, index), region, live, ambiguousIds));
                 index++;
             }
 
@@ -206,7 +295,8 @@ public sealed class UiTreeWalker
             {
                 foreach (ToolStripItem item in toolStrip.Items)
                 {
-                    snapshot.Children.Add(BuildToolStripItem(item, ChildId(item, id, index), live));
+                    var childId = ChildId(item, index);
+                    snapshot.Children.Add(BuildToolStripItem(item, childId, ChildPath(path, childId, index), region, live, ambiguousIds));
                     index++;
                 }
             }
@@ -226,12 +316,14 @@ public sealed class UiTreeWalker
     /// into its own nested <c>DropDownItems</c> — the same "items collection, not Controls"
     /// shape one level deeper, for cascading submenus.
     /// </summary>
-    private ElementSnapshot BuildToolStripItem(ToolStripItem item, string id, Dictionary<string, object> live)
+    private ElementSnapshot BuildToolStripItem(ToolStripItem item, string id, string path, string inheritedRegion,
+        Dictionary<string, object> live, HashSet<string> ambiguousIds)
     {
-        Register(live, id, item);
+        Register(live, id, path, item, ambiguousIds);
+        var region = ResolveRegion(item, id, inheritedRegion);
 
         var accessor = AccessorResolver.Resolve(item.GetType(), UiFramework.WinForms);
-        var snapshot = MakeSnapshot(id, item, UiFramework.WinForms, accessor);
+        var snapshot = MakeSnapshot(id, path, region, item, UiFramework.WinForms, accessor);
         if (accessor.Ignore)
         {
             return snapshot;
@@ -244,7 +336,8 @@ public sealed class UiTreeWalker
                 var index = 0;
                 foreach (ToolStripItem child in dropDownItem.DropDownItems)
                 {
-                    snapshot.Children.Add(BuildToolStripItem(child, ChildId(child, id, index), live));
+                    var childId = ChildId(child, index);
+                    snapshot.Children.Add(BuildToolStripItem(child, childId, ChildPath(path, childId, index), region, live, ambiguousIds));
                     index++;
                 }
             }
@@ -257,7 +350,7 @@ public sealed class UiTreeWalker
         return snapshot;
     }
 
-    private ElementSnapshot MakeSnapshot(string id, object node, UiFramework framework, ControlAccessor accessor)
+    private ElementSnapshot MakeSnapshot(string id, string path, string region, object node, UiFramework framework, ControlAccessor accessor)
     {
         string? value = null;
         bool? selected = null;
@@ -282,8 +375,12 @@ public sealed class UiTreeWalker
         return new ElementSnapshot
         {
             Id = id,
+            Path = path,
             TypeName = node.GetType().FullName ?? node.GetType().Name,
             Framework = framework,
+            Role = GetRole(node),
+            Region = region,
+            IsTemplatePart = node is FrameworkElement { TemplatedParent: not null },
             Value = value,
             IsEnabled = GetEnabled(node),
             IsVisible = GetVisible(node),
@@ -293,17 +390,64 @@ public sealed class UiTreeWalker
         };
     }
 
-    private void Register(Dictionary<string, object> live, string id, object node)
+    private static string ResolveRegion(object node, string id, string inherited)
     {
-        if (!live.TryAdd(id, node))
+        var key = id.Replace("_", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal).ToLowerInvariant();
+        var role = GetRole(node);
+
+        if (key.Contains("contenthost") || key.Contains("maincontent")) return "Content";
+        if (key.Contains("navbuttonspanel") || key.StartsWith("nav", StringComparison.Ordinal) || key.Contains("navigationpanel")) return "Navigation";
+        // A top-level or explicitly shell-owned menu/toolbar belongs to the
+        // application shell. A Menu named "menuBar" inside a Content host is
+        // a screen-local command bar (VisualCasino uses this exact shape), so
+        // it must retain Content ownership rather than being hoisted into
+        // persistent chrome.
+        if (inherited == "Application" &&
+            (key.Contains("menubar") || key.Contains("toolbar") || role is "Menu" or "Toolbar")) return "Global";
+        if (key.Contains("statusbar")) return "Status";
+        return inherited;
+    }
+
+    private static void MarkUniqueIds(ElementSnapshot root)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        Count(root);
+        Apply(root);
+
+        void Count(ElementSnapshot node)
         {
-            _logger.Log("UiTreeWalker", $"Duplicate element id '{id}' — later element wins in the live lookup (snapshot tree still contains both).");
-            live[id] = node;
+            counts[node.Id] = counts.TryGetValue(node.Id, out var count) ? count + 1 : 1;
+            foreach (var child in node.Children) Count(child);
+        }
+
+        void Apply(ElementSnapshot node)
+        {
+            node.IsIdUnique = counts[node.Id] == 1;
+            foreach (var child in node.Children) Apply(child);
         }
     }
 
-    private static string ChildId(object child, string parentId, int index) =>
-        ResolveId(child, $"{parentId}/{child.GetType().Name}[{index}]");
+    private void Register(Dictionary<string, object> live, string id, string path, object node,
+        HashSet<string> ambiguousIds)
+    {
+        live[path] = node;
+        if (path == id || ambiguousIds.Contains(id))
+        {
+            return;
+        }
+        if (!live.TryAdd(id, node))
+        {
+            live.Remove(id);
+            ambiguousIds.Add(id);
+            _logger.Log("UiTreeWalker", $"Duplicate element id '{id}' - short-id lookup disabled; use the node's unique Path.");
+        }
+    }
+
+    private static string ChildId(object child, int index) =>
+        ResolveId(child, $"{child.GetType().Name}[{index}]");
+
+    private static string ChildPath(string parentPath, string childId, int index) =>
+        $"{parentPath}/{childId}[{index}]";
 
     private static string ResolveId(object node, string fallback)
     {
@@ -313,6 +457,10 @@ public sealed class UiTreeWalker
             if (!string.IsNullOrEmpty(automationId))
             {
                 return automationId;
+            }
+            if (dependencyObject is FrameworkElement { Name.Length: > 0 } frameworkElement)
+            {
+                return frameworkElement.Name;
             }
         }
         else if (node is Control { Name.Length: > 0 } control)
@@ -337,9 +485,64 @@ public sealed class UiTreeWalker
 
     private static bool GetVisible(object node) => node switch
     {
-        UIElement element => element.Visibility == Visibility.Visible,
+        UIElement element => IsWpfEffectivelyVisible(element),
         Control control => control.Visible,
         ToolStripItem item => item.Visible,
         _ => true
+    };
+
+    private static bool IsWpfEffectivelyVisible(UIElement element)
+    {
+        DependencyObject? current = element;
+        while (current is not null)
+        {
+            if (current is UIElement ancestor && ancestor.Visibility != Visibility.Visible)
+            {
+                return false;
+            }
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return true;
+    }
+
+    private static string GetRole(object node) => node switch
+    {
+        Window or Form => "Window",
+
+        ToolStripMenuItem => "MenuItem",
+        ToolStripComboBox => "ComboBox",
+        ToolStripTextBox => "TextBox",
+        ToolStripButton or ToolStripDropDownButton or ToolStripSplitButton => "Button",
+        ToolStripSeparator or ToolStripLabel => "Other",
+        MenuStrip => "Menu",
+        ToolStrip => "Toolbar",
+
+        System.Windows.Controls.MenuItem => "MenuItem",
+        System.Windows.Controls.Menu or System.Windows.Controls.ContextMenu => "Menu",
+        System.Windows.Controls.ToolBar => "Toolbar",
+        System.Windows.Controls.GridViewColumnHeader or System.Windows.Controls.Primitives.DataGridColumnHeader => "Other",
+        System.Windows.Controls.TabControl or TabControl => "Tab",
+        System.Windows.Controls.TabItem or TabPage => "TabItem",
+
+        System.Windows.Controls.CheckBox or CheckBox => "CheckBox",
+        System.Windows.Controls.RadioButton or RadioButton => "RadioButton",
+        System.Windows.Controls.Primitives.ButtonBase or Button => "Button",
+
+        System.Windows.Controls.ComboBox or ComboBox => "ComboBox",
+        System.Windows.Controls.ListView or ListView => "ListView",
+        System.Windows.Controls.ListBox or ListBox => "ListBox",
+        System.Windows.Controls.DataGrid or DataGridView => "DataGrid",
+        System.Windows.Controls.TreeView or TreeView => "TreeView",
+
+        System.Windows.Controls.PasswordBox => "PasswordBox",
+        System.Windows.Controls.TextBox or TextBoxBase => "TextBox",
+        System.Windows.Controls.DatePicker or DateTimePicker => "DatePicker",
+        NumericUpDown => "NumericUpDown",
+        System.Windows.Controls.Slider or TrackBar => "Slider",
+        System.Windows.Controls.ProgressBar or ProgressBar => "ProgressBar",
+        System.Windows.Controls.Label or System.Windows.Controls.TextBlock or Label => "Label",
+
+        System.Windows.Controls.UserControl or UserControl => "Group",
+        _ => "Other"
     };
 }

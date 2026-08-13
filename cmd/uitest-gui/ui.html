@@ -1943,12 +1943,13 @@ function renderScreen(screen,container,depth,parentSnapshot){
   const children=document.createElement('div');children.className='folder-children';
   el.appendChild(head);el.appendChild(children);
   container.appendChild(el);
-  if(screen.snapshot)renderControlNode(screen.snapshot,children);
+  const attached=new Set();
+  if(screen.snapshot)renderControlNode(screen.snapshot,children,kids,attached,screen.snapshot,depth);
   // Each child's reachedVia is an id findCandidates found in *this* screen's
   // own snapshot (that's where the click/tab-switch candidate came from) —
   // pass it down so the child's breadcrumb can look up the real caption
   // instead of showing the raw id.
-  for(const child of kids)renderScreen(child,children,depth+1,screen.snapshot);
+  for(const child of kids)if(!attached.has(child))renderScreen(child,children,depth+1,screen.snapshot);
   if(depth>0)el.classList.add('collapsed');
   head.querySelector('.fc-toggle').textContent=el.classList.contains('collapsed')?'▸':'▾';
 }
@@ -1956,7 +1957,7 @@ function renderScreen(screen,container,depth,parentSnapshot){
 // renderControlNode draws one uihooks.Node — always collapsed by default
 // since a real WPF/WinForms visual tree is many levels deeper than what's
 // useful to see at a glance (control-template chrome, panels, etc).
-function renderControlNode(node,container){
+function renderControlNode(node,container,screenKids,attached,screenSnapshot,screenDepth){
   const kids=node.Children||[];
   const el=document.createElement('div');el.className='folder collapsed';
   const head=document.createElement('div');head.className='folder-head';
@@ -1969,7 +1970,12 @@ function renderControlNode(node,container){
   // nothing about what the control does, while its text ("Print") does.
   // The id still shows, just demoted to a secondary hint, since it's what
   // Load rows / any future interaction actually keys off.
-  const hasValue=node.Value!=null&&String(node.Value).trim()!=='';
+  // Older saved crawls may contain WPF's Content.ToString() fallback for a
+  // layout object. It is not a user-visible caption; actual Grid nodes are
+  // already spliced out by the crawler, so render the meaningful owner and
+  // its children without showing "System.Windows.Controls.Grid".
+  const rawValue=node.Value==null?'':String(node.Value).trim();
+  const hasValue=rawValue!==''&&rawValue!=='System.Windows.Controls.Grid';
   const idLabel=displayLabel(node.Id)||node.TypeName;
   let primary,secondary;
   if(node.label){
@@ -2010,7 +2016,7 @@ function renderControlNode(node,container){
       e.stopPropagation();
       btn.disabled=true;btn.textContent='Loading…';
       try{
-        const r=await fetch('/crawl/rows?id='+encodeURIComponent(node.Id));
+        const r=await fetch('/crawl/rows?id='+encodeURIComponent(node.Path||node.Id));
         const j=await r.json().catch(()=>({}));
         if(!r.ok){renderRowsError(j.error||('HTTP '+r.status),children);}
         else if(!j.supported){renderRowsError('Row data not available.',children);}
@@ -2022,7 +2028,19 @@ function renderControlNode(node,container){
   }
   el.appendChild(head);el.appendChild(children);
   container.appendChild(el);
-  for(const child of kids)renderControlNode(child,children);
+  for(const child of kids)renderControlNode(child,children,screenKids,attached,screenSnapshot,screenDepth);
+  const actionKey=node.Path||node.Id;
+  for(const screenChild of (screenKids||[])){
+    const via=screenChild.reachedVia||'';
+    const eq=via.indexOf('=');
+    const invokedBy=eq>=0?via.slice(0,eq):via;
+    if(invokedBy===actionKey){
+      attached.add(screenChild);
+      renderScreen(screenChild,children,(screenDepth||0)+1,screenSnapshot);
+      el.classList.remove('collapsed');
+      head.querySelector('.fc-toggle').textContent='▾';
+    }
+  }
 }
 
 function renderRowsTable(data,container){
@@ -2068,6 +2086,7 @@ function displayReachedVia(reachedVia,parentSnapshot){
   if(!reachedVia||reachedVia==='start')return reachedVia;
   const eq=reachedVia.indexOf('=');
   const id=eq>=0?reachedVia.slice(0,eq):reachedVia;
+  const node=parentSnapshot?findNodeById(parentSnapshot,id):null;
   if(eq>=0){
     // Tab switch ("id=value"): never use the TabControl's own node.Value as
     // the left-hand label — that's whichever *sibling* tab happened to be
@@ -2078,15 +2097,14 @@ function displayReachedVia(reachedVia,parentSnapshot){
     // left-hand label, looking like they're nested under it rather than
     // being independent siblings. The id itself (usually positional, e.g.
     // "TabControl[0]") is less pretty but never misleading.
-    return displayLabel(id)+'='+reachedVia.slice(eq+1);
+    return displayLabel(node?node.Id:id)+'='+reachedVia.slice(eq+1);
   }
-  const node=parentSnapshot?findNodeById(parentSnapshot,id):null;
   const caption=node&&node.Value!=null&&String(node.Value).trim()!==''?String(node.Value).trim():null;
   return caption!=null?truncateStr(caption,40):displayLabel(id);
 }
 
 function findNodeById(node,id){
-  if(node.Id===id)return node;
+  if(node.Id===id||node.Path===id)return node;
   for(const c of (node.Children||[])){
     const found=findNodeById(c,id);
     if(found)return found;
@@ -2098,15 +2116,9 @@ function truncateStr(s,n){return s.length<=n?s:s.slice(0,n-1)+'…';}
 async function crawlOpenSaved(){
   const errEl=document.getElementById('crawlErr');
   try{
-    const r=await fetch('/crawl/list');
-    const j=await r.json();
-    const list=j.crawls||[];
-    if(!list.length){errEl.textContent='No saved crawls found.';return;}
-    const lines=list.slice(0,20).map((c,i)=>`${i+1}. ${c.path} (${new Date(c.modTime).toLocaleString()})`).join('\n');
-    const choice=prompt('Saved crawls (most recent first):\n'+lines+'\n\nEnter a number to open:');
-    const idx=parseInt(choice,10)-1;
-    if(idx>=0&&idx<list.length){errEl.textContent='';await loadCrawlResult(list[idx].path);}
-  }catch(e){errEl.textContent='Failed to list saved crawls: '+(e&&e.message?e.message:e);}
+    const path=await window.pickCrawl();
+    if(path){errEl.textContent='';await loadCrawlResult(path);}
+  }catch(e){errEl.textContent='Failed to open saved crawl: '+(e&&e.message?e.message:e);}
 }
 
 // Lightbox for review screenshots (mirrors internal/core/report/assets/report.js).

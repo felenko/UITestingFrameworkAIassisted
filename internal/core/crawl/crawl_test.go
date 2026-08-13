@@ -25,8 +25,10 @@ type fakeClient struct {
 	// setter. clickTransitions, in contrast, models a click's effect as
 	// depending on the current screen, since that's how one-shot navigation
 	// buttons actually behave.
-	setTransitions   map[string]string // "id=value" -> next state
-	clickTransitions map[string]string // "state|id" -> next state
+	setTransitions    map[string]string // "id=value" -> next state
+	clickTransitions  map[string]string // "state|id" -> next state
+	clickErrors       map[string]error  // optional error returned after applying transition/window side effects
+	clickClosesWindow map[string]bool   // "state|id" closes the currently focused non-main window
 
 	setCalls     map[string]int
 	clickCalls   map[string]int
@@ -70,6 +72,8 @@ func newFakeClient(start string, nodes map[string]uihooks.Node) *fakeClient {
 		tabOptions:            map[string][]string{},
 		setTransitions:        map[string]string{},
 		clickTransitions:      map[string]string{},
+		clickErrors:           map[string]error{},
+		clickClosesWindow:     map[string]bool{},
 		setCalls:              map[string]int{},
 		clickCalls:            map[string]int{},
 		optionsCalls:          map[string]int{},
@@ -128,6 +132,16 @@ func (f *fakeClient) Click(id string) (bool, error) {
 		f.openWindows[open.Window.ID] = open.Window
 		f.windowCurrent[open.Window.ID] = open.State
 		opened = true
+	}
+	if err := f.clickErrors[key]; err != nil {
+		return false, err
+	}
+	if f.clickClosesWindow[key] && f.focusedWindow != "" {
+		windowID := f.focusedWindow
+		delete(f.openWindows, windowID)
+		delete(f.windowCurrent, windowID)
+		f.focusedWindow = ""
+		return true, nil
 	}
 
 	if next, ok := f.clickTransitions[key]; ok {
@@ -203,6 +217,188 @@ func disabledNode(id, typeName string, value *string, children ...uihooks.Node) 
 	return n
 }
 
+func regionalNode(id, role, region string, value *string, children ...uihooks.Node) uihooks.Node {
+	n := node(id, role, value, children...)
+	n.Role = role
+	n.Region = region
+	n.IDUnique = true
+	return n
+}
+
+func vcShell(content ...uihooks.Node) uihooks.Node {
+	navigation := regionalNode("navButtonsPanel", "Group", "Navigation", nil,
+		regionalNode("NavigationMode", "Tab", "Navigation", strPtr("Navigation")),
+		regionalNode("Nav_Alerts", "Button", "Navigation", strPtr("Alerts")),
+		regionalNode("Nav_Search", "Button", "Navigation", strPtr("Search")),
+		regionalNode("Nav_Enrollment", "Button", "Navigation", strPtr("Enrollment")),
+		regionalNode("Nav_DailyLog", "Button", "Navigation", strPtr("Daily Log")),
+		regionalNode("Nav_Dispatch", "Button", "Navigation", strPtr("Dispatch")),
+	)
+	contentHost := regionalNode("contentHost", "Group", "Content", nil, content...)
+	global := regionalNode("menuBarHost", "Toolbar", "Global", nil,
+		regionalNode("Back", "Button", "Global", strPtr("Back")),
+		regionalNode("Forward", "Button", "Global", strPtr("Forward")),
+	)
+	return regionalNode("MainShellWindow", "Window", "Application", nil, global, navigation, contentHost)
+}
+
+func vcShellSearchMode(content ...uihooks.Node) uihooks.Node {
+	// Dispatch switches the persistent left pane away from Navigation. The
+	// mode selector remains, but the route buttons disappear until it is set
+	// back to "Navigation".
+	navigation := regionalNode("navButtonsPanel", "Group", "Navigation", nil,
+		// In the live app the selector is outside the hidden navButtonsPanel,
+		// so search mode leaves it classified as Application even though its
+		// "Navigation" option is how the shell must be recovered.
+		regionalNode("NavigationMode", "Tab", "Application", strPtr("SIN Search")),
+	)
+	contentHost := regionalNode("contentHost", "Group", "Content", nil, content...)
+	global := regionalNode("menuBarHost", "Toolbar", "Global", nil)
+	return regionalNode("MainShellWindow", "Window", "Application", nil, global, navigation, contentHost)
+}
+
+func childReachedVia(parent *Screen, reachedVia string) *Screen {
+	for _, child := range parent.Children {
+		if child.ReachedVia == reachedVia {
+			return child
+		}
+	}
+	return nil
+}
+
+func TestCrawl_SemanticShellBuildsRoutesAndAttributesOnlyNewWindows(t *testing.T) {
+	nodes := map[string]uihooks.Node{
+		"alerts": vcShell(
+			regionalNode("CreateAlert", "Button", "Content", strPtr("Create SIN Alert")),
+			regionalNode("EditAlert", "Button", "Content", strPtr("Edit SIN Alert")),
+		),
+		"search": vcShell(
+			regionalNode("RunSearch", "Button", "Content", strPtr("Search")),
+		),
+		"results": vcShell(
+			regionalNode("Results", "ListView", "Content", nil),
+		),
+		"daily": vcShell(
+			regionalNode("NewDailyLog", "Button", "Content", strPtr("New Daily Log")),
+		),
+		"dispatch": vcShellSearchMode(
+			regionalNode("DispatchResults", "ListView", "Content", nil),
+		),
+		"sinWindow":    regionalNode("SinAlertForm", "Window", "Application", nil),
+		"personWindow": regionalNode("PersonForm", "Window", "Application", nil),
+		"dailyWindow":  regionalNode("DailyLogForm", "Window", "Application", nil),
+		"oldWindow":    regionalNode("ExistingForm", "Window", "Application", nil),
+	}
+	// Begin exactly where a previous VC crawl can leave the app: Dispatch's
+	// search mode is selected and all Nav_* buttons are hidden. Run must
+	// canonicalize the shell before it records/explores the root.
+	client := newFakeClient("dispatch", nodes)
+	for _, state := range []string{"alerts", "search", "results", "daily"} {
+		client.clickTransitions[state+"|Nav_Alerts"] = "alerts"
+		client.clickTransitions[state+"|Nav_Search"] = "search"
+		client.clickTransitions[state+"|Nav_DailyLog"] = "daily"
+		client.clickTransitions[state+"|Nav_Dispatch"] = "dispatch"
+	}
+	client.tabOptions["NavigationMode"] = []string{"Navigation"}
+	client.setTransitions["NavigationMode=Navigation"] = "alerts"
+	client.clickTransitions["search|RunSearch"] = "results"
+	client.clickOpensWindow["alerts|CreateAlert"] = fakeWindowOpen{
+		Window: uihooks.WindowInfo{ID: "sin1", Title: "New SIN Alert", TypeName: "SinAlertForm", Framework: "WinForms"},
+		State:  "sinWindow",
+	}
+	// Reproduce the live dispatcher-pump behavior: the request times out, but
+	// the window is already open and must still be attached to CreateAlert.
+	client.clickErrors["alerts|CreateAlert"] = fmt.Errorf("dispatcher timeout")
+	client.clickOpensWindow["daily|NewDailyLog"] = fakeWindowOpen{
+		Window: uihooks.WindowInfo{ID: "daily1", Title: "New Daily Log", TypeName: "DailyLogForm", Framework: "WinForms"},
+		State:  "dailyWindow",
+	}
+	client.clickOpensWindow["alerts|Nav_Enrollment"] = fakeWindowOpen{
+		Window: uihooks.WindowInfo{ID: "person1", Title: "New Person", TypeName: "PersonForm", Framework: "WinForms"},
+		State:  "personWindow",
+	}
+	client.openWindows["old"] = uihooks.WindowInfo{ID: "old", Title: "Already Open", TypeName: "ExistingForm", Framework: "WinForms"}
+	client.windowCurrent["old"] = "oldWindow"
+
+	result, err := New(client, Options{MaxDepth: 4}, nil).Run()
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	alerts := childReachedVia(result.Root, "Nav_Alerts")
+	search := childReachedVia(result.Root, "Nav_Search")
+	enrollment := childReachedVia(result.Root, "Nav_Enrollment")
+	daily := childReachedVia(result.Root, "Nav_DailyLog")
+	dispatch := childReachedVia(result.Root, "Nav_Dispatch")
+	if alerts == nil || search == nil || enrollment == nil || daily == nil || dispatch == nil {
+		t.Fatalf("root routes = %v, want Alerts, Search, Enrollment, Daily Log, Dispatch", reachedViaList(result.Root))
+	}
+	create := childReachedVia(alerts, "CreateAlert")
+	if create == nil || childReachedVia(create, "window:New SIN Alert") == nil {
+		t.Fatalf("Alerts subtree = %+v, want CreateAlert -> window:New SIN Alert", alerts.Children)
+	}
+	if childReachedVia(search, "RunSearch") == nil {
+		t.Fatalf("Search subtree = %+v, want RunSearch result state", search.Children)
+	}
+	if childReachedVia(enrollment, "window:New Person") == nil {
+		t.Fatalf("Enrollment subtree = %+v, want window:New Person", enrollment.Children)
+	}
+	newDaily := childReachedVia(daily, "NewDailyLog")
+	if newDaily == nil || childReachedVia(newDaily, "window:New Daily Log") == nil {
+		t.Fatalf("Daily Log subtree = %+v, want NewDailyLog -> window:New Daily Log", daily.Children)
+	}
+	if client.clickCalls["Back"] != 0 || client.clickCalls["Forward"] != 0 {
+		t.Fatalf("global history commands were clicked: Back=%d Forward=%d", client.clickCalls["Back"], client.clickCalls["Forward"])
+	}
+	if client.closeCalls["old"] != 0 {
+		t.Fatalf("pre-existing window was closed %d times; crawler must not take ownership of it", client.closeCalls["old"])
+	}
+}
+
+func TestCrawl_ContentControlsDedupAcrossStatesWithinRouteButNotAcrossRoutes(t *testing.T) {
+	shared := func(route string) uihooks.Node {
+		return vcShell(
+			regionalNode("EditorTabs", "Tab", "Content", strPtr("General")),
+			regionalNode("PersistentNew", "Button", "Content", strPtr("New")),
+			regionalNode(route+"Marker", "ListView", "Content", nil),
+		)
+	}
+	nodes := map[string]uihooks.Node{
+		"alerts":        shared("Alerts"),
+		"alertsGeneral": shared("AlertsGeneral"),
+		"alertsNotes":   shared("AlertsNotes"),
+		"daily":         shared("Daily"),
+		"dailyGeneral":  shared("DailyGeneral"),
+		"dailyNotes":    shared("DailyNotes"),
+	}
+	client := newFakeClient("alerts", nodes)
+	for _, state := range []string{"alerts", "alertsGeneral", "alertsNotes", "daily", "dailyGeneral", "dailyNotes"} {
+		client.clickTransitions[state+"|Nav_Alerts"] = "alerts"
+		client.clickTransitions[state+"|Nav_DailyLog"] = "daily"
+	}
+	client.tabOptions["EditorTabs"] = []string{"General", "Notes"}
+	// The fake's Set transitions are global, so use the Alerts states. It is
+	// enough to prove descendants of one route do not repeat PersistentNew;
+	// the separate Daily route still has its own visit scope and clicks it too.
+	client.setTransitions["EditorTabs=General"] = "alertsGeneral"
+	client.setTransitions["EditorTabs=Notes"] = "alertsNotes"
+	client.clickTransitions["alerts|PersistentNew"] = "alerts"
+	client.clickTransitions["alertsGeneral|PersistentNew"] = "alertsGeneral"
+	client.clickTransitions["alertsNotes|PersistentNew"] = "alertsNotes"
+	client.clickTransitions["daily|PersistentNew"] = "daily"
+
+	result, err := New(client, Options{MaxDepth: 4}, nil).Run()
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if childReachedVia(result.Root, "Nav_Alerts") == nil || childReachedVia(result.Root, "Nav_DailyLog") == nil {
+		t.Fatalf("root routes = %v, want Alerts and Daily Log", reachedViaList(result.Root))
+	}
+	if got := client.clickCalls["PersistentNew"]; got != 2 {
+		t.Fatalf("PersistentNew clicks = %d, want once per route (2), not once per tab state", got)
+	}
+}
+
 func TestCrawl_AutoRecursesIntoTabs(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root": node("MainWindow", "Window", nil,
@@ -234,6 +430,28 @@ func TestCrawl_AutoRecursesIntoTabs(t *testing.T) {
 	}
 	if !got["Tabs=Home"] || !got["Tabs=Reports"] {
 		t.Fatalf("Root.Children ReachedVia = %v, want Tabs=Home and Tabs=Reports", got)
+	}
+}
+
+func TestFindCandidates_UsesUniquePathAndSkipsTemplateButtons(t *testing.T) {
+	real := node("Open", "App.IconAction", strPtr("Open"))
+	real.Path = "Main/Toolbar/Open[0]"
+	real.Role = "Button"
+	template := node("PART_DropDown", "System.Windows.Controls.Primitives.ToggleButton", nil)
+	template.Path = "Main/Combo/PART_DropDown[0]"
+	template.Role = "Button"
+	template.TemplatePart = true
+	tabsNode := node("SearchTabs", "App.SearchSelector", nil)
+	tabsNode.Path = "Main/SearchTabs[1]"
+	tabsNode.Role = "Tab"
+
+	tabs, leaves := findCandidates(node("Main", "Window", nil, real, template, tabsNode))
+
+	if len(leaves) != 1 || leaves[0].ID != real.Path {
+		t.Fatalf("leaves = %+v, want only unique path %q", leaves, real.Path)
+	}
+	if len(tabs) != 1 || tabs[0].ID != tabsNode.Path {
+		t.Fatalf("tabs = %+v, want unique path %q", tabs, tabsNode.Path)
 	}
 }
 
@@ -281,11 +499,11 @@ func TestCrawl_PersistentControlsActionedOnlyOnce(t *testing.T) {
 	if client.clickCalls["btnReleaseNotes"] != 1 {
 		t.Fatalf("btnReleaseNotes was clicked %d times, want exactly 1 (persistent control must not be reclicked per-screen)", client.clickCalls["btnReleaseNotes"])
 	}
-	if client.setCalls["Tabs=Home"] != 1 {
-		t.Fatalf("Tabs=Home was set %d times, want exactly 1", client.setCalls["Tabs=Home"])
+	if client.setCalls["Tabs=Home"] != 2 {
+		t.Fatalf("Tabs=Home was set %d times, want 2 (discover, then restore before exploring)", client.setCalls["Tabs=Home"])
 	}
-	if client.setCalls["Tabs=Reports"] != 1 {
-		t.Fatalf("Tabs=Reports was set %d times, want exactly 1", client.setCalls["Tabs=Reports"])
+	if client.setCalls["Tabs=Reports"] != 2 {
+		t.Fatalf("Tabs=Reports was set %d times, want 2 (discover, then restore before exploring)", client.setCalls["Tabs=Reports"])
 	}
 
 	var countReleaseNotesScreens func(s *Screen) int
@@ -299,8 +517,8 @@ func TestCrawl_PersistentControlsActionedOnlyOnce(t *testing.T) {
 		}
 		return n
 	}
-	if got := countReleaseNotesScreens(result.Root); got != 1 {
-		t.Fatalf("found %d screens reached via btnReleaseNotes, want exactly 1", got)
+	if got := countReleaseNotesScreens(result.Root); got != 0 {
+		t.Fatalf("found %d screens reached via btnReleaseNotes, want 0 (it changes no user-facing control structure)", got)
 	}
 }
 
@@ -551,8 +769,8 @@ func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 		t.Fatalf("Root has %d direct children, want 6 (5 tab siblings + btnLeaf) — got %v", len(result.Root.Children), reachedViaList(result.Root))
 	}
 	for _, v := range values {
-		if client.setCalls["Tabs="+v] != 1 {
-			t.Fatalf("Tabs=%s was set %d times, want exactly 1", v, client.setCalls["Tabs="+v])
+		if client.setCalls["Tabs="+v] != 2 {
+			t.Fatalf("Tabs=%s was set %d times, want 2 (discover, then restore before exploring)", v, client.setCalls["Tabs="+v])
 		}
 		var found bool
 		for _, c := range result.Root.Children {
@@ -566,6 +784,35 @@ func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 	}
 	if client.clickCalls["btnLeaf"] != 1 {
 		t.Fatalf("btnLeaf was clicked %d times, want exactly 1 — it must not be starved by however many tab siblings exist", client.clickCalls["btnLeaf"])
+	}
+}
+
+func TestCrawl_RestoresEachTabBeforeExploringItsControls(t *testing.T) {
+	nodes := map[string]uihooks.Node{
+		"root": node("Main", "Window", nil, node("Tabs", "System.Windows.Controls.TabControl", nil)),
+		"A": node("Main", "Window", nil,
+			node("Tabs", "System.Windows.Controls.TabControl", nil),
+			node("OpenA", "Button", strPtr("Open A"))),
+		"B": node("Main", "Window", nil,
+			node("Tabs", "System.Windows.Controls.TabControl", nil),
+			node("OpenB", "Button", strPtr("Open B"))),
+		"afterA": node("Main", "Window", nil),
+		"afterB": node("Main", "Window", nil),
+	}
+	client := newFakeClient("root", nodes)
+	client.tabOptions["Tabs"] = []string{"A", "B"}
+	client.setTransitions["Tabs=A"] = "A"
+	client.setTransitions["Tabs=B"] = "B"
+	client.clickTransitions["A|OpenA"] = "afterA"
+	client.clickTransitions["B|OpenB"] = "afterB"
+
+	_, err := New(client, Options{MaxDepth: 2}, nil).Run()
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if client.clickCalls["OpenA"] != 1 || client.clickCalls["OpenB"] != 1 {
+		t.Fatalf("tab leaf clicks = A:%d B:%d, want each once", client.clickCalls["OpenA"], client.clickCalls["OpenB"])
 	}
 }
 
@@ -1058,6 +1305,46 @@ func TestLooksLikeDialogOpener(t *testing.T) {
 // like any other screen and then closed so it doesn't accumulate (see the
 // WinForms Application.Run()-with-no-main-form incident this defends
 // against: leaving these open is what previously took down the whole app).
+func TestCrawl_WindowThatClosesItselfDoesNotInheritMainShellTabs(t *testing.T) {
+	nodes := map[string]uihooks.Node{
+		"root": node("MainWindow", "Window", nil,
+			node("OpenDialog", "Button", strPtr("Open")),
+			node("ShellTabs", "System.Windows.Controls.TabControl", nil),
+		),
+		"dialog": node("Dialog", "Window", nil,
+			node("CloseDialog", "Button", strPtr("Close")),
+		),
+		"root/Home": node("MainWindow", "Window", nil),
+	}
+	client := newFakeClient("root", nodes)
+	client.clickOpensWindow["root|OpenDialog"] = fakeWindowOpen{
+		Window: uihooks.WindowInfo{ID: "dlg", Title: "Dialog", TypeName: "Dialog", Framework: "Wpf"},
+		State:  "dialog",
+	}
+	client.clickClosesWindow["dialog|CloseDialog"] = true
+	client.tabOptions["ShellTabs"] = []string{"Home"}
+	client.setTransitions["ShellTabs=Home"] = "root/Home"
+
+	result, err := New(client, Options{MaxDepth: 4}, nil).Run()
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	open := childReachedVia(result.Root, "OpenDialog")
+	if open == nil {
+		t.Fatal("missing OpenDialog state")
+	}
+	dialog := childReachedVia(open, "window:Dialog")
+	if dialog == nil {
+		t.Fatal("missing Dialog window")
+	}
+	if childReachedVia(dialog, "ShellTabs=Home") != nil {
+		t.Fatalf("closed dialog children = %v; main-shell tab leaked into dialog subtree", reachedViaList(dialog))
+	}
+	if childReachedVia(result.Root, "ShellTabs=Home") == nil {
+		t.Fatalf("root children = %v, want ShellTabs=Home on main shell", reachedViaList(result.Root))
+	}
+}
+
 func TestCrawl_LeafClickThatOpensWindowIsExploredAndClosed(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root":       node("MainWindow", "Window", nil, node("btnNewDailyLog", "Button", strPtr("New Daily Log"))),

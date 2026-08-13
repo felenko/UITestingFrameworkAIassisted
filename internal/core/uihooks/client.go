@@ -18,16 +18,21 @@ import (
 // Node mirrors UiHooks' ElementSnapshot (PascalCase field names on the wire,
 // matching the pipe protocol).
 type Node struct {
-	ID          string  `json:"Id"`
-	TypeName    string  `json:"TypeName"`
-	Framework   string  `json:"Framework"`
-	Value       *string `json:"Value"`
-	IsEnabled   bool    `json:"IsEnabled"`
-	IsVisible   bool    `json:"IsVisible"`
-	IsSelected  *bool   `json:"IsSelected"`
-	RowCount    *int    `json:"RowCount"`
-	ColumnCount *int    `json:"ColumnCount"`
-	Children    []Node  `json:"Children"`
+	ID           string  `json:"Id"`
+	IDUnique     bool    `json:"IsIdUnique,omitempty"`
+	Path         string  `json:"Path,omitempty"`
+	TypeName     string  `json:"TypeName"`
+	Framework    string  `json:"Framework"`
+	Role         string  `json:"Role,omitempty"`
+	Region       string  `json:"Region,omitempty"`
+	TemplatePart bool    `json:"IsTemplatePart,omitempty"`
+	Value        *string `json:"Value"`
+	IsEnabled    bool    `json:"IsEnabled"`
+	IsVisible    bool    `json:"IsVisible"`
+	IsSelected   *bool   `json:"IsSelected"`
+	RowCount     *int    `json:"RowCount"`
+	ColumnCount  *int    `json:"ColumnCount"`
+	Children     []Node  `json:"Children"`
 
 	// Label is Go-side enrichment, never sent by the live pipe (see
 	// internal/core/crawl's AttachNearbyLabels): a best-effort caption for a
@@ -35,6 +40,29 @@ type Node struct {
 	// sibling — the closest thing to a form-field name most WinForms UIs
 	// have, since they rarely wire up formal accessible-name association.
 	Label *string `json:"label,omitempty"`
+}
+
+// ActionID returns the unambiguous live lookup key emitted by current
+// UiHooks servers, falling back to Id for older saved crawls/servers.
+func (n Node) ActionID() string {
+	if n.IDUnique && n.ID != "" && !looksPositional(n.ID) {
+		return n.ID
+	}
+	if n.Path != "" {
+		return n.Path
+	}
+	return n.ID
+}
+
+func looksPositional(id string) bool {
+	if len(id) < 3 || id[len(id)-1] != ']' {
+		return false
+	}
+	open := len(id) - 2
+	for open >= 0 && id[open] >= '0' && id[open] <= '9' {
+		open--
+	}
+	return open >= 0 && id[open] == '[' && open < len(id)-2
 }
 
 // ListData is the full row/column payload for a list-like control, returned

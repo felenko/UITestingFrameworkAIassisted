@@ -50,7 +50,7 @@ internal static class WpfConventions
             return new ControlAccessor
             {
                 GetValue = o => GetDisplayText(((MenuItem)o).Header),
-                Click = o => WpfInvoke.Click((UIElement)o)
+                Click = ClickMenuItem
             };
         }
 
@@ -120,6 +120,39 @@ internal static class WpfConventions
         }
 
         return null;
+    }
+
+    private static void ClickMenuItem(object node)
+    {
+        var item = (MenuItem)node;
+        if (!item.IsEnabled)
+        {
+            return;
+        }
+
+        // MenuItem.OnClick behaves inconsistently when the item belongs to a
+        // closed, detached ContextMenu (its normal state during a snapshot).
+        // Raise the same routed Click event directly and execute its command,
+        // which preserves both common WPF menu binding styles without needing
+        // to render/open the popup first.
+        if (item.IsCheckable)
+        {
+            item.IsChecked = !item.IsChecked;
+        }
+        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+
+        if (item.Command is System.Windows.Input.RoutedCommand routed)
+        {
+            var target = item.CommandTarget ?? item;
+            if (routed.CanExecute(item.CommandParameter, target))
+            {
+                routed.Execute(item.CommandParameter, target);
+            }
+        }
+        else if (item.Command?.CanExecute(item.CommandParameter) == true)
+        {
+            item.Command.Execute(item.CommandParameter);
+        }
     }
 
     /// <summary>Column headers (<see cref="DataGridColumn.Header"/>), per-row cell text, and

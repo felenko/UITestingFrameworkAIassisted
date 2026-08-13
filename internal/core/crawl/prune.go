@@ -56,6 +56,18 @@ func isFrameworkType(typeName string) bool {
 }
 
 func isInterestingNode(n uihooks.Node) bool {
+	if n.Role != "" {
+		switch n.Role {
+		case "Window", "Group", "Button", "Menu", "MenuItem", "Toolbar",
+			"Tab", "TabItem", "CheckBox", "RadioButton", "ComboBox", "ListBox",
+			"ListView", "DataGrid", "TreeView", "TextBox", "PasswordBox",
+			"DatePicker", "NumericUpDown", "Slider", "ProgressBar", "Label":
+			return true
+		default:
+			return false
+		}
+	}
+
 	if !positionalID.MatchString(n.ID) {
 		return true // explicitly named — always interesting regardless of type
 	}
@@ -124,7 +136,19 @@ func pruneChildren(children []uihooks.Node) []uihooks.Node {
 // interesting, or its already-pruned children spliced in directly when n
 // itself is just chrome.
 func pruneNode(n uihooks.Node) []uihooks.Node {
+	// A hidden tab page/control is not part of the screen the user is looking
+	// at. Dropping the whole subtree is essential: splicing its children in
+	// combined every inactive WinForms TabPage into one fictional screen and
+	// produced dozens of duplicate Designer ids. Closed menu definitions are
+	// the exception—their items become visible when the user opens the menu.
+	if !n.IsVisible && n.Role != "Menu" && n.Role != "MenuItem" && n.Role != "Toolbar" {
+		return nil
+	}
+
 	prunedKids := pruneChildren(n.Children)
+	if n.TemplatePart {
+		return prunedKids
+	}
 	if isInterestingNode(n) {
 		n.Children = prunedKids
 		return []uihooks.Node{n}
@@ -164,6 +188,51 @@ var toggleTypeSuffixes = [...]string{"CheckBox", "RadioButton"}
 func AttachNearbyLabels(root uihooks.Node) uihooks.Node {
 	attachLabels(root.Children)
 	return root
+}
+
+// StripLabels removes the temporary caption nodes retained while
+// AttachNearbyLabels associates them with nearby inputs. Labels are useful
+// metadata, but are not actionable controls in the call tree.
+func StripLabels(root uihooks.Node) uihooks.Node {
+	root.Children = stripLabelChildren(root.Children)
+	return root
+}
+
+// StripLayoutObjectValues removes WPF's object-type fallback masquerading as
+// visible text. A Window/UserControl whose Content is a Grid can otherwise
+// report "System.Windows.Controls.Grid" as its Value even though no user sees
+// that caption. The actual Grid node is already transparently spliced by
+// PruneTree; clearing this pseudo-value keeps the meaningful form/container
+// and lets its retained controls appear directly beneath it.
+func StripLayoutObjectValues(root uihooks.Node) uihooks.Node {
+	stripLayoutObjectValues(&root)
+	return root
+}
+
+func stripLayoutObjectValues(node *uihooks.Node) {
+	if node.Value != nil && strings.TrimSpace(*node.Value) == "System.Windows.Controls.Grid" {
+		node.Value = nil
+	}
+	for i := range node.Children {
+		stripLayoutObjectValues(&node.Children[i])
+	}
+}
+
+func stripLabelChildren(children []uihooks.Node) []uihooks.Node {
+	out := make([]uihooks.Node, 0, len(children))
+	for _, child := range children {
+		child.Children = stripLabelChildren(child.Children)
+		if child.Role == "Label" || (child.Role == "" && isLabelType(child)) {
+			out = append(out, child.Children...)
+			continue
+		}
+		out = append(out, child)
+	}
+	return out
+}
+
+func PrepareTree(root uihooks.Node) uihooks.Node {
+	return StripLayoutObjectValues(StripLabels(AttachNearbyLabels(PruneTree(root))))
 }
 
 func attachLabels(children []uihooks.Node) {

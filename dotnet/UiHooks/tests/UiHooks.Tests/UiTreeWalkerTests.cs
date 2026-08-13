@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -12,6 +13,140 @@ namespace UiHooks.Tests;
 [Apartment(ApartmentState.STA)]
 public class UiTreeWalkerTests
 {
+    [Test]
+    public void DuplicateDesignerNames_HaveUniquePaths_AndNoAmbiguousShortAlias()
+    {
+        var first = new WinForms.Button { Name = "SharedButton", Text = "First" };
+        var second = new WinForms.Button { Name = "SharedButton", Text = "Second" };
+        var left = new WinForms.Panel { Name = "Left" };
+        var right = new WinForms.Panel { Name = "Right" };
+        left.Controls.Add(first);
+        right.Controls.Add(second);
+        var root = new WinForms.Panel { Name = "Root" };
+        root.Controls.Add(left);
+        root.Controls.Add(right);
+
+        var walker = new UiTreeWalker();
+        var snapshot = walker.WalkWinForms(root);
+        var buttons = snapshot.Root.Children.SelectMany(x => x.Children).ToArray();
+
+        Assert.That(buttons.Select(x => x.Path).Distinct().Count(), Is.EqualTo(2));
+        Assert.That(buttons.All(x => !x.IsIdUnique), Is.True);
+        Assert.That(walker.Get(snapshot, buttons[0].Path), Is.AnyOf("First", "Second"));
+        Assert.Throws<KeyNotFoundException>(() => walker.Get(snapshot, "SharedButton"));
+    }
+
+    [Test]
+    public void WpfName_IsUsedWhenAutomationIdIsMissing()
+    {
+        var button = new Button { Name = "NamedInXaml", Content = "Open" };
+        var root = new StackPanel();
+        root.Children.Add(button);
+
+        var snapshot = new UiTreeWalker().WalkWpf(root);
+
+        Assert.That(snapshot.Root.Children.Single().Id, Is.EqualTo("NamedInXaml"));
+        Assert.That(snapshot.Root.Children.Single().IsIdUnique, Is.True);
+    }
+
+    [Test]
+    public void NamedShellHosts_PropagateSemanticRegionsAcrossDescendants()
+    {
+        var navButton = new Button { Name = "Nav_Search", Content = "Search" };
+        var nav = new StackPanel { Name = "navButtonsPanel" };
+        nav.Children.Add(navButton);
+
+        var contentButton = new Button { Name = "Create", Content = "Create" };
+        var content = new StackPanel { Name = "contentHost" };
+        content.Children.Add(contentButton);
+
+        var root = new StackPanel { Name = "mainGrid" };
+        root.Children.Add(nav);
+        root.Children.Add(content);
+
+        var snapshot = new UiTreeWalker().WalkWpf(root).Root;
+
+        Assert.That(snapshot.Children[0].Region, Is.EqualTo("Navigation"));
+        Assert.That(snapshot.Children[0].Children.Single().Region, Is.EqualTo("Navigation"));
+        Assert.That(snapshot.Children[1].Region, Is.EqualTo("Content"));
+        Assert.That(snapshot.Children[1].Children.Single().Region, Is.EqualTo("Content"));
+    }
+
+    [Test]
+    public void ClosedWpfContextMenu_IsAttachedToItsContentOwner_AndClickable()
+    {
+        var clicked = false;
+        var create = new MenuItem { Name = "menuItemCreate", Header = "Create SIN Alert" };
+        create.Click += (_, _) => clicked = true;
+
+        var owner = new Button { Name = "alertsGrid", Content = "Alerts" };
+        owner.ContextMenu = new ContextMenu { Items = { create } };
+        var content = new StackPanel { Name = "contentHost" };
+        content.Children.Add(owner);
+
+        var walker = new UiTreeWalker();
+        var result = walker.WalkWpf(content);
+        var menu = result.Root.Children.Single().Children.Single();
+        var item = menu.Children.Single(x => x.Id == "menuItemCreate");
+
+        Assert.That(menu.Role, Is.EqualTo("Menu"));
+        Assert.That(menu.Region, Is.EqualTo("Content"));
+        Assert.That(item.Role, Is.EqualTo("MenuItem"));
+        Assert.That(item.Region, Is.EqualTo("Content"));
+        Assert.That(walker.Click(result, item.Id), Is.True);
+        Assert.That(clicked, Is.True);
+    }
+
+    [Test]
+    public void WpfMenuItems_AreWalkedFromItems_AndRemainInContentRegion()
+    {
+        var clicked = false;
+        var create = new MenuItem { Name = "menuItemCreate", Header = "Create SIN Alert" };
+        create.Click += (_, _) => clicked = true;
+        var menu = new Menu { Name = "menuBar", Items = { create } };
+        var content = new StackPanel { Name = "contentHost" };
+        content.Children.Add(menu);
+
+        var walker = new UiTreeWalker();
+        var result = walker.WalkWpf(content);
+        var menuSnapshot = result.Root.Children.Single();
+        var item = menuSnapshot.Children.Single(x => x.Id == "menuItemCreate");
+
+        Assert.That(menuSnapshot.Role, Is.EqualTo("Menu"));
+        Assert.That(menuSnapshot.Region, Is.EqualTo("Content"));
+        Assert.That(item.Region, Is.EqualTo("Content"));
+        Assert.That(walker.Click(result, item.Id), Is.True);
+        Assert.That(clicked, Is.True);
+    }
+
+    [Test]
+    public void CollapsedWpfAncestor_MakesDescendantEffectivelyHidden()
+    {
+        var button = new Button { Content = "Hidden" };
+        var collapsed = new StackPanel { Visibility = System.Windows.Visibility.Collapsed };
+        collapsed.Children.Add(button);
+        var root = new StackPanel();
+        root.Children.Add(collapsed);
+
+        var snapshot = new UiTreeWalker().WalkWpf(root);
+
+        Assert.That(snapshot.Root.Children.Single().Children.Single().IsVisible, Is.False);
+    }
+
+    [Test]
+    public void SemanticRoles_WorkAcrossFrameworksAndDerivedControls()
+    {
+        var wpfButton = new Button();
+        var generatedListHeader = new GridViewColumnHeader();
+        var winFormsList = new DerivedListView { Name = "Results" };
+
+        var walker = new UiTreeWalker();
+
+        Assert.That(walker.WalkWpf(wpfButton).Root.Role, Is.EqualTo("Button"));
+        Assert.That(walker.WalkWpf(generatedListHeader).Root.Role, Is.EqualTo("Other"));
+        Assert.That(walker.WalkWinForms(winFormsList).Root.Role, Is.EqualTo("ListView"));
+    }
+
     [Test]
     public void WalksPureWpfTree_ButtonIsFoundAndClickable()
     {
@@ -136,4 +271,8 @@ public class UiTreeWalkerTests
         Assert.That(walker.Set(snapshot, "Nested", "changed"), Is.True);
         Assert.That(innerTextBox.Text, Is.EqualTo("changed"));
     }
+}
+
+internal sealed class DerivedListView : WinForms.ListView
+{
 }

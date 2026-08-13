@@ -149,6 +149,64 @@ func TestPruneTree_RootAlwaysKeptEvenIfPositionalID(t *testing.T) {
 	}
 }
 
+func TestPrepareTree_UsesRoles_DropsHiddenTabsAndNamedLayout(t *testing.T) {
+	tree := node("Main", "App.MainWindow", nil,
+		node("namedPanel", "System.Windows.Forms.Panel", nil,
+			node("VisibleButton", "App.FancyAction", strPtr("Run"))),
+		hiddenNode("OldPage", "System.Windows.Forms.TabPage", strPtr("Old"),
+			node("HiddenButton", "App.FancyAction", strPtr("Do not show"))),
+	)
+	tree.Role = "Window"
+	tree.Children[0].Role = "Other"
+	tree.Children[0].Children[0].Role = "Button"
+	tree.Children[1].Role = "TabItem"
+	tree.Children[1].Children[0].Role = "Button"
+
+	prepared := PrepareTree(tree)
+
+	if len(prepared.Children) != 1 || prepared.Children[0].ID != "VisibleButton" {
+		t.Fatalf("prepared children = %+v, want only VisibleButton (named Panel spliced, hidden TabPage subtree dropped)", childIDs(prepared))
+	}
+}
+
+func TestPrepareTree_StripsLabelsAfterUsingThemAsMetadata(t *testing.T) {
+	tree := node("Main", "Window", nil,
+		node("caption", "System.Windows.Forms.Label", strPtr("Employee")),
+		node("employee", "System.Windows.Forms.ComboBox", nil),
+	)
+	tree.Children[0].Role = "Label"
+	tree.Children[1].Role = "ComboBox"
+
+	prepared := PrepareTree(tree)
+
+	if len(prepared.Children) != 1 || prepared.Children[0].ID != "employee" {
+		t.Fatalf("prepared children = %+v, want only employee", childIDs(prepared))
+	}
+	if prepared.Children[0].Label == nil || *prepared.Children[0].Label != "Employee" {
+		t.Fatalf("employee label = %v, want Employee", prepared.Children[0].Label)
+	}
+}
+
+func TestPrepareTree_StripsGridObjectValueButKeepsContainerAndChildren(t *testing.T) {
+	gridType := "System.Windows.Controls.Grid"
+	tree := node("MainShellWindow", "App.MainShellWindow", &gridType,
+		node("Grid[0]", "System.Windows.Controls.Grid", nil,
+			node("Create", "System.Windows.Controls.Button", strPtr("Create"))),
+	)
+	tree.Role = "Window"
+	tree.Children[0].Role = "Other"
+	tree.Children[0].Children[0].Role = "Button"
+
+	prepared := PrepareTree(tree)
+
+	if prepared.Value != nil {
+		t.Fatalf("root.Value = %q, want nil for WPF Grid object pseudo-caption", *prepared.Value)
+	}
+	if len(prepared.Children) != 1 || prepared.Children[0].ID != "Create" {
+		t.Fatalf("root.Children = %+v, want Grid spliced and Create directly beneath root", childIDs(prepared))
+	}
+}
+
 func childIDs(n uihooks.Node) []string {
 	ids := make([]string, len(n.Children))
 	for i, c := range n.Children {

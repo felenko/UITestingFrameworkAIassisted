@@ -1154,6 +1154,7 @@ func (a *app) bind() {
 		"pickSession":        a.pickSession,
 		"pickResults":        a.pickResults,
 		"pickEvidenceImage":  a.pickEvidenceImage,
+		"pickCrawl":          a.pickCrawl,
 		"savePath":           a.savePathDialog,
 		"savePackagedReport": a.savePackagedReportDialog,
 		"loadSession":        a.loadSession,
@@ -1199,6 +1200,12 @@ func (a *app) pickResults() (path string, err error) {
 func (a *app) pickEvidenceImage() (path string, err error) {
 	defer a.recoverToError("pickEvidenceImage", &err)
 	return openImageDialog()
+}
+
+// pickCrawl opens a native open-file dialog in the saved-crawl directory.
+func (a *app) pickCrawl() (path string, err error) {
+	defer a.recoverToError("pickCrawl", &err)
+	return openCrawlDialog()
 }
 
 // savePathDialog opens a native save-as dialog and returns the chosen path.

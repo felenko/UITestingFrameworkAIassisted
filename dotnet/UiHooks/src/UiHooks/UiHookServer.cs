@@ -572,20 +572,20 @@ public sealed class UiHookServer : IDisposable
             return result.Root;
         }
 
-        return FindSnapshotById(result.Root, rootId)
+        return FindSnapshot(result.Root, rootId)
                ?? throw new KeyNotFoundException($"No element with id '{rootId}'.");
     }
 
-    private static ElementSnapshot? FindSnapshotById(ElementSnapshot node, string id)
+    private static ElementSnapshot? FindSnapshot(ElementSnapshot node, string idOrPath)
     {
-        if (node.Id == id)
+        if (node.Path == idOrPath || node.Id == idOrPath)
         {
             return node;
         }
 
         foreach (var child in node.Children)
         {
-            if (FindSnapshotById(child, id) is { } found)
+            if (FindSnapshot(child, idOrPath) is { } found)
             {
                 return found;
             }

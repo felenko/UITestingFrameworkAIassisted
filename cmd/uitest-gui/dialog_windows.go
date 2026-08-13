@@ -3,6 +3,7 @@
 package main
 
 import (
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
@@ -64,9 +65,24 @@ func openImageDialog() (string, error) {
 	return openFileDialogFiltered("Attach Screenshot", "Images (*.png;*.jpg;*.jpeg)", "*.png;*.jpg;*.jpeg")
 }
 
+// openCrawlDialog shows a native "Open" dialog for saved crawl JSON and
+// starts in the same per-user directory used by Crawl -> Open saved.
+func openCrawlDialog() (string, error) {
+	return openFileDialogFilteredAt(
+		"Open Saved Crawl",
+		"UI test crawl files (*.json)",
+		"*.json",
+		filepath.Join(crawlStoreDir(), "crawls"),
+	)
+}
+
 // openFileDialogFiltered shows a native "Open" dialog with a single custom
 // filter (plus an "All files" fallback entry).
 func openFileDialogFiltered(title, filterLabel, filterPattern string) (string, error) {
+	return openFileDialogFilteredAt(title, filterLabel, filterPattern, "")
+}
+
+func openFileDialogFilteredAt(title, filterLabel, filterPattern, initialDir string) (string, error) {
 	buf := make([]uint16, 4096)
 	// Filter: "<label>\0<pattern>\0All files\0*.*\0\0"
 	filter := utf16z(filterLabel)
@@ -76,15 +92,20 @@ func openFileDialogFiltered(title, filterLabel, filterPattern string) (string, e
 	filter = append(filter, 0) // double-null terminator
 
 	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	var initialDirPtr *uint16
+	if initialDir != "" {
+		initialDirPtr, _ = syscall.UTF16PtrFromString(initialDir)
+	}
 
 	ofn := openFilenameW{
-		lStructSize:  uint32(unsafe.Sizeof(openFilenameW{})),
-		lpstrFilter:  &filter[0],
-		nFilterIndex: 1,
-		lpstrFile:    &buf[0],
-		nMaxFile:     uint32(len(buf)),
-		lpstrTitle:   titlePtr,
-		flags:        ofnFileMustExist | ofnPathMustExist | ofnExplorer,
+		lStructSize:     uint32(unsafe.Sizeof(openFilenameW{})),
+		lpstrFilter:     &filter[0],
+		nFilterIndex:    1,
+		lpstrFile:       &buf[0],
+		nMaxFile:        uint32(len(buf)),
+		lpstrTitle:      titlePtr,
+		lpstrInitialDir: initialDirPtr,
+		flags:           ofnFileMustExist | ofnPathMustExist | ofnExplorer,
 	}
 
 	r, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
