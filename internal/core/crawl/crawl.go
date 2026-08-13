@@ -261,9 +261,10 @@ func (e *Engine) reportProgress() {
 
 // candidate is a control the crawler found worth acting on.
 type candidate struct {
-	ID     string // stable short id when unique, otherwise the structural Path
-	Label  string // display text used for denylist matching and ReachedVia labels
-	Region string // Navigation, Content, Global, Status, or empty for older hooks
+	ID            string  // stable short id when unique, otherwise the structural Path
+	Label         string  // display text used for denylist matching and ReachedVia labels
+	Region        string  // Navigation, Content, Global, Status, or empty for older hooks
+	SelectedValue *string // current value for a Tab; nil for ordinary candidates
 }
 
 type routeStep struct {
@@ -312,31 +313,21 @@ type tabChild struct {
 // TabControl caused combinatorial re-exploration of tab combinations already
 // visited from a sibling screen.
 //
-// This screen's own leaves are clicked *before* any of its tab values are
-// switched to, and all of this screen's own tab values are switched to and
-// recorded as children before recursing into any of them. Both halves of
-// that ordering are load-bearing, for related but distinct reasons:
+// This screen's tab values are captured before ordinary leaves can open more
+// windows and exhaust the screen budget. The originally selected values from
+// screen.Snapshot are then restored before clicking leaves, because each pipe
+// operation re-walks the *live* tree and a WPF TabControl only keeps its
+// selected page's content live. Recursion into the captured tab children is
+// deferred until every sibling value has been recorded: a persistent TabControl is
 //
-//   - Leaves before tabs: every pipe operation re-walks the *live* tree
-//     fresh (dotnet/UiHooks README) — it doesn't remember screen.Snapshot.
-//     A WPF TabControl only keeps its *currently selected* tab's content in
-//     that live tree, so a leaf candidate found on this screen (e.g. a nav
-//     button that only exists while a particular tab is selected) stops
-//     existing the moment any of this screen's own tab values gets Set —
-//     even before recursing anywhere. Found on a real app: 18 nav buttons
-//     were only ever discovered, never clicked, because the tabs loop ran
-//     first and switched away from the tab they lived on — every later
-//     Click came back "no element with id" against the now-different live
-//     tree.
-//   - Deferred recursion into tab children: a persistent TabControl is
-//     rediscovered on every screen underneath it (nothing removes it from
-//     the tree). Recursing into a sibling immediately (depth-first) let
-//     that nested screen's own tabs loop claim the *next* unvisited sibling
-//     value for itself — before this loop got back around to it — chaining
-//     every one of a single TabControl's own values N levels deep instead
-//     of as N siblings at one level. On the same real app this consumed the
-//     entire depth budget on one control's own tab list (11 search-criteria
-//     tabs = 11 levels of depth) before anything past it got a turn either.
+//	rediscovered on every screen underneath it (nothing removes it from
+//	the tree). Recursing into a sibling immediately (depth-first) let
+//	that nested screen's own tabs loop claim the *next* unvisited sibling
+//	value for itself — before this loop got back around to it — chaining
+//	every one of a single TabControl's own values N levels deep instead
+//	of as N siblings at one level. On the same real app this consumed the
+//	entire depth budget on one control's own tab list (11 search-criteria
+//	tabs = 11 levels of depth) before anything past it got a turn either.
 //
 // windowScope namespaces the dedup keys below to whichever window this
 // screen lives in ("" for the app's default root, else a WindowInfo.ID from
@@ -375,21 +366,33 @@ func (e *Engine) explore(screen *Screen, depth int, windowScope string, windowTy
 		}
 	}
 
-	// exploreLeaves re-derives candidates fresh after every single click
-	// rather than trusting a list computed once up front — see its own doc
-	// comment for why a *single* fixed list (the previous design here) isn't
-	// safe even within the leaf pass itself, let alone by the time tabs are
-	// reached. Its return value is the freshest live view available once
-	// leaf processing is done, reused below instead of paying for another
-	// round-trip.
-	latest := e.exploreLeaves(screen, depth, windowScope, windowTypeStack)
-	if windowScope != "" && !e.windowIsOpen(windowScope) {
-		return
-	}
-
-	tabs, _ := e.candidatesFor(screen, latest)
+	// Capture tab pages before ordinary buttons. Editor windows frequently
+	// contain buttons that open more editor windows; exploring those first can
+	// consume the entire screen budget before this window's own tabs get a
+	// turn. This happened live in VisualCasino: New SIN Alert, New Daily Log,
+	// New Person, and New Incident Report all stopped at their General page.
+	//
+	// Only collection happens first. Recursion into the captured pages remains
+	// deferred until after this screen's ordinary leaves, preserving sibling
+	// tab structure and the one-hop leaf bound. Once collection is complete we
+	// restore the selections recorded in the original snapshot so its default
+	// page controls are still live when exploreLeaves verifies them.
+	tabs, _ := e.candidatesFor(screen, screen.Snapshot)
 	var tabChildren []tabChild
-	current := latest
+	current := screen.Snapshot
+	leavesExplored := false
+	if !allTabSelectionsKnown(tabs) {
+		// Current hooks always expose a selected Tab value, but retain safe
+		// behavior with an older server or a custom selector that does not. If
+		// we cannot restore the original page, its controls must be clicked
+		// before switching away or they may disappear from the live tree.
+		current = e.exploreLeaves(screen, depth, windowScope, windowTypeStack)
+		leavesExplored = true
+		if windowScope != "" && !e.windowIsOpen(windowScope) {
+			return
+		}
+		tabs, _ = e.candidatesFor(screen, current)
+	}
 
 	for _, t := range tabs {
 		if e.screenCount >= e.opts.MaxScreens {
@@ -462,6 +465,24 @@ func (e *Engine) explore(screen *Screen, depth int, windowScope string, windowTy
 		}
 	}
 
+	if !leavesExplored && len(tabChildren) > 0 {
+		if err := e.restoreScreen(screen, windowScope); err != nil {
+			e.recordSkip(screen.ReachedVia, "tab", "restore parent after tab discovery: "+err.Error())
+		} else {
+			e.restoreSelectedTabs(tabs)
+		}
+	}
+
+	// Leaves remain bounded to candidates from this screen's historical
+	// snapshot. The restoration above only returns the live window to the tab
+	// pages represented by that snapshot after the collection pass.
+	if !leavesExplored {
+		e.exploreLeaves(screen, depth, windowScope, windowTypeStack)
+		if windowScope != "" && !e.windowIsOpen(windowScope) {
+			return
+		}
+	}
+
 	for _, tab := range tabChildren {
 		if e.screenCount >= e.opts.MaxScreens {
 			return
@@ -474,6 +495,30 @@ func (e *Engine) explore(screen *Screen, depth int, windowScope string, windowTy
 			continue
 		}
 		e.explore(tab.screen, depth+1, windowScope, windowTypeStack)
+	}
+}
+
+func allTabSelectionsKnown(tabs []candidate) bool {
+	for _, tab := range tabs {
+		if tab.SelectedValue == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// restoreSelectedTabs returns tab candidates to the values selected in the
+// screen snapshot before discovery switched through their options. Candidates
+// are in parent-before-child tree order, which is important for nested tabs:
+// restoring an outer page first makes its inner TabControl live again for the
+// following Set call. Selection-change handlers can still rebuild a control,
+// so this is deliberately best-effort; the leaf pass revalidates existence.
+func (e *Engine) restoreSelectedTabs(tabs []candidate) {
+	for _, tab := range tabs {
+		if tab.SelectedValue == nil {
+			continue
+		}
+		_, _ = e.client.Set(tab.ID, *tab.SelectedValue)
 	}
 }
 
@@ -1118,7 +1163,7 @@ func findCandidates(node uihooks.Node) (tabs, leaves []candidate) {
 		if n.IsVisible && n.IsEnabled && !n.TemplatePart {
 			switch {
 			case isTabControl(n):
-				tabs = append(tabs, candidate{ID: n.ActionID(), Region: region})
+				tabs = append(tabs, candidate{ID: n.ActionID(), Region: region, SelectedValue: n.Value})
 			case isLeafClickable(n):
 				label := ""
 				if n.Value != nil {

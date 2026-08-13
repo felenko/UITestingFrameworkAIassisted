@@ -433,6 +433,56 @@ func TestCrawl_AutoRecursesIntoTabs(t *testing.T) {
 	}
 }
 
+func TestCrawl_EditorTabsAreCapturedBeforeButtonsCanExhaustScreenCap(t *testing.T) {
+	nodes := map[string]uihooks.Node{
+		"root": node("MainWindow", "Window", nil,
+			node("OpenEditor", "Button", strPtr("New SIN Alert")),
+		),
+		"editor": node("Editor", "Window", nil,
+			node("tcEditor", "System.Windows.Forms.TabControl", strPtr("General")),
+			node("SpawnEditor", "Button", strPtr("New Person")),
+		),
+		"general": node("Editor", "Window", nil,
+			node("tcEditor", "System.Windows.Forms.TabControl", strPtr("General")),
+			node("GeneralField", "TextBox", nil),
+			node("SpawnEditor", "Button", strPtr("New Person")),
+		),
+		"notes": node("Editor", "Window", nil,
+			node("tcEditor", "System.Windows.Forms.TabControl", strPtr("Notes")),
+			node("NotesGrid", "DataGridView", nil),
+		),
+		"editorAfterSpawn": node("Editor", "Window", nil),
+	}
+	client := newFakeClient("root", nodes)
+	client.clickOpensWindow["root|OpenEditor"] = fakeWindowOpen{
+		Window: uihooks.WindowInfo{ID: "editor1", Title: "New SIN Alert", TypeName: "SinAlertForm", Framework: "WinForms"},
+		State:  "editor",
+	}
+	client.tabOptions["tcEditor"] = []string{"General", "Notes"}
+	client.setTransitions["tcEditor=General"] = "general"
+	client.setTransitions["tcEditor=Notes"] = "notes"
+	client.clickTransitions["general|SpawnEditor"] = "editorAfterSpawn"
+
+	result, err := New(client, Options{MaxDepth: 4, MaxScreens: 5}, nil).Run()
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	open := childReachedVia(result.Root, "OpenEditor")
+	if open == nil {
+		t.Fatal("missing OpenEditor state")
+	}
+	editor := childReachedVia(open, "window:New SIN Alert")
+	if editor == nil {
+		t.Fatal("missing New SIN Alert window")
+	}
+	if childReachedVia(editor, "tcEditor=General") == nil || childReachedVia(editor, "tcEditor=Notes") == nil {
+		t.Fatalf("editor children = %v, want General and Notes tab pages before the cap", reachedViaList(editor))
+	}
+	if client.clickCalls["SpawnEditor"] != 0 {
+		t.Fatalf("SpawnEditor clicks = %d, want 0 because tab capture reached the cap first", client.clickCalls["SpawnEditor"])
+	}
+}
+
 func TestFindCandidates_UsesUniquePathAndSkipsTemplateButtons(t *testing.T) {
 	real := node("Open", "App.IconAction", strPtr("Open"))
 	real.Path = "Main/Toolbar/Open[0]"
@@ -732,7 +782,7 @@ func TestCrawl_LeafClicksDoNotRecurse(t *testing.T) {
 func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root": node("MainWindow", "Window", nil,
-			node("Tabs", "System.Windows.Controls.TabControl", nil),
+			node("Tabs", "System.Windows.Controls.TabControl", strPtr("T0")),
 			node("btnLeaf", "Button", strPtr("Nav Item")),
 		),
 	}
@@ -744,7 +794,11 @@ func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 		// Every resulting screen still shows the same persistent TabControl
 		// (nothing removes it from the tree), same as a real always-visible
 		// shell nav — this is what let the old code race to claim siblings.
-		nodes[state] = node("MainWindow", "Window", nil, node("Tabs", "System.Windows.Controls.TabControl", nil))
+		children := []uihooks.Node{node("Tabs", "System.Windows.Controls.TabControl", strPtr(v))}
+		if v == "T0" {
+			children = append(children, node("btnLeaf", "Button", strPtr("Nav Item")))
+		}
+		nodes[state] = node("MainWindow", "Window", nil, children...)
 		client.setTransitions["Tabs="+v] = state
 	}
 	// btnLeaf is processed after the tabs-collection loop has already run
@@ -752,7 +806,7 @@ func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 	// value in the slice) — a real click targets btnLeaf by id regardless
 	// of which tab is currently selected, so register from there too.
 	client.clickTransitions["root|btnLeaf"] = "root/leaf-opened"
-	client.clickTransitions["root/T4|btnLeaf"] = "root/leaf-opened"
+	client.clickTransitions["root/T0|btnLeaf"] = "root/leaf-opened"
 	// Same "nothing removes the persistent TabControl from the tree" theme
 	// as every other state here — explore() re-snapshots before exploring
 	// tabs (crawl.go), so if btnLeaf's own target screen didn't keep Tabs
@@ -769,8 +823,12 @@ func TestCrawl_SiblingTabValuesStaySiblingsNotNested(t *testing.T) {
 		t.Fatalf("Root has %d direct children, want 6 (5 tab siblings + btnLeaf) — got %v", len(result.Root.Children), reachedViaList(result.Root))
 	}
 	for _, v := range values {
-		if client.setCalls["Tabs="+v] != 2 {
-			t.Fatalf("Tabs=%s was set %d times, want 2 (discover, then restore before exploring)", v, client.setCalls["Tabs="+v])
+		wantSets := 2
+		if v == "T0" {
+			wantSets++ // restore the root's initially selected page before btnLeaf
+		}
+		if client.setCalls["Tabs="+v] != wantSets {
+			t.Fatalf("Tabs=%s was set %d times, want %d", v, client.setCalls["Tabs="+v], wantSets)
 		}
 		var found bool
 		for _, c := range result.Root.Children {
@@ -824,28 +882,21 @@ func reachedViaList(s *Screen) []string {
 	return out
 }
 
-// TestCrawl_LeafClickedBeforeSiblingTabSwitchInvalidatesIt is the strict
-// version of the real bug: every pipe operation re-walks the *live* tree
-// fresh, and a WPF TabControl only keeps its currently-selected tab's
-// content live — so a leaf candidate that only exists while "Navigation" is
-// selected (a nav button inside that tab's content, exactly like
-// VisualCasino's NavButtonsPanel) stops existing the instant this screen's
-// own TabControl gets switched to a sibling value. Unlike
-// TestCrawl_SiblingTabValuesStaySiblingsNotNested (which registers the leaf
-// click from both possible states defensively), this fake only registers it
-// from "root" — so it fails outright if leaves ever get processed after
-// tabs regress back to being switched first.
-func TestCrawl_LeafClickedBeforeSiblingTabSwitchInvalidatesIt(t *testing.T) {
+// Tab discovery runs before leaves so editor windows cannot exhaust the
+// budget first, but the initially selected page must be restored afterward;
+// otherwise controls found on that page disappear from the live WPF tree.
+func TestCrawl_RestoresInitiallySelectedTabBeforeClickingPageLeaf(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root": node("MainWindow", "Window", nil,
-			node("Tabs", "System.Windows.Controls.TabControl", nil),
+			node("Tabs", "System.Windows.Controls.TabControl", strPtr("General")),
 			node("navBtn", "Button", strPtr("Alerts")),
 		),
 		"root/Other":  node("MainWindow", "Window", nil),
 		"root/opened": node("MainWindow", "Window", nil),
 	}
 	client := newFakeClient("root", nodes)
-	client.tabOptions["Tabs"] = []string{"Other"}
+	client.tabOptions["Tabs"] = []string{"General", "Other"}
+	client.setTransitions["Tabs=General"] = "root"
 	client.setTransitions["Tabs=Other"] = "root/Other"
 	client.clickTransitions["root|navBtn"] = "root/opened" // only valid while still on "root"
 
@@ -868,46 +919,33 @@ func TestCrawl_LeafClickedBeforeSiblingTabSwitchInvalidatesIt(t *testing.T) {
 	}
 }
 
-// TestCrawl_LeafThatInvalidatesTheScreenSkipsStaleTabsInsteadOfErroring
-// reproduces a real incident crawling VisualCasino: "New Person"'s own "New"
-// menu item both opens a duplicate window (correctly cycle-guarded, see
-// exploreOneWindow) *and* rebuilds the current form's own content as a side
-// effect — not just a window-opening side effect exploreNewWindows already
-// handles. Every tab candidate captured before that click (from the whole
-// crawl's TabControls, 100% of them) came back "No element with id" against
-// the now-different live tree. explore() must recompute tabs fresh right
-// before exploring them, so a screen whose TabControl is genuinely gone
-// after a leaf click is skipped cleanly instead of attempting (and failing)
-// stale Set() calls.
-func TestCrawl_LeafThatInvalidatesTheScreenSkipsStaleTabsInsteadOfErroring(t *testing.T) {
+// A leaf may rebuild an editor and remove its TabControl. The tab pages must
+// already have been captured before that destructive navigation gets a turn.
+func TestCrawl_CapturesTabsBeforeLeafInvalidatesTheScreen(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root": node("MainWindow", "Window", nil,
 			node("btnNew", "Button", strPtr("New")),
-			node("Tabs", "System.Windows.Controls.TabControl", nil),
+			node("Tabs", "System.Windows.Controls.TabControl", strPtr("General")),
 		),
-		// btnNew's own click rebuilds the current screen's content — the
-		// TabControl is genuinely gone afterward, not merely relocated.
+		"audit":         node("MainWindow", "Window", nil, node("AuditGrid", "DataGrid", nil)),
 		"root/afterNew": node("MainWindow", "Window", nil),
 	}
 	client := newFakeClient("root", nodes)
 	client.clickTransitions["root|btnNew"] = "root/afterNew"
-	client.tabOptions["Tabs"] = []string{"General", "Audit Log"} // must never actually be reached
+	client.tabOptions["Tabs"] = []string{"General", "Audit Log"}
+	client.setTransitions["Tabs=General"] = "root"
+	client.setTransitions["Tabs=Audit Log"] = "audit"
 
 	result, err := New(client, Options{}, nil).Run()
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if _, called := client.setCalls["Tabs=General"]; called {
-		t.Fatalf("Set(Tabs=General) was called against a live tree that no longer has Tabs at all")
+	if childReachedVia(result.Root, "Tabs=General") == nil || childReachedVia(result.Root, "Tabs=Audit Log") == nil {
+		t.Fatalf("root children = %v, want both tab pages captured before btnNew", reachedViaList(result.Root))
 	}
-	if _, called := client.setCalls["Tabs=Audit Log"]; called {
-		t.Fatalf("Set(Tabs=Audit Log) was called against a live tree that no longer has Tabs at all")
-	}
-	for _, sk := range result.Skipped {
-		if sk.ID == "Tabs" && sk.Kind == "tab" {
-			t.Fatalf("Tabs was recorded as skipped (%q) — after the fresh re-check it should simply no longer be a candidate at all, not attempted-then-skipped", sk.Reason)
-		}
+	if client.clickCalls["btnNew"] != 1 {
+		t.Fatalf("btnNew clicks = %d, want 1 after tab capture", client.clickCalls["btnNew"])
 	}
 }
 
@@ -1309,18 +1347,22 @@ func TestCrawl_WindowThatClosesItselfDoesNotInheritMainShellTabs(t *testing.T) {
 	nodes := map[string]uihooks.Node{
 		"root": node("MainWindow", "Window", nil,
 			node("OpenDialog", "Button", strPtr("Open")),
-			node("ShellTabs", "System.Windows.Controls.TabControl", nil),
+			node("ShellTabs", "System.Windows.Controls.TabControl", strPtr("Home")),
 		),
 		"dialog": node("Dialog", "Window", nil,
 			node("CloseDialog", "Button", strPtr("Close")),
 		),
-		"root/Home": node("MainWindow", "Window", nil),
+		"root/Home": node("MainWindow", "Window", nil,
+			node("OpenDialog", "Button", strPtr("Open")),
+			node("ShellTabs", "System.Windows.Controls.TabControl", strPtr("Home")),
+		),
 	}
 	client := newFakeClient("root", nodes)
 	client.clickOpensWindow["root|OpenDialog"] = fakeWindowOpen{
 		Window: uihooks.WindowInfo{ID: "dlg", Title: "Dialog", TypeName: "Dialog", Framework: "Wpf"},
 		State:  "dialog",
 	}
+	client.clickOpensWindow["root/Home|OpenDialog"] = client.clickOpensWindow["root|OpenDialog"]
 	client.clickClosesWindow["dialog|CloseDialog"] = true
 	client.tabOptions["ShellTabs"] = []string{"Home"}
 	client.setTransitions["ShellTabs=Home"] = "root/Home"
