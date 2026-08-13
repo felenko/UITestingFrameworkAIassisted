@@ -72,6 +72,12 @@ func (a *app) serve() (string, error) {
 	mux.HandleFunc("/review/override", a.guarded(a.handleReviewOverride))
 	mux.HandleFunc("/review/screenshot", a.guarded(a.handleReviewScreenshot))
 	mux.HandleFunc("/review/package", a.guarded(a.handleReviewPackage))
+	// Crawl panel endpoints.
+	mux.HandleFunc("/crawl/start", a.guarded(a.handleCrawlStart))
+	mux.HandleFunc("/crawl/state", a.guarded(a.handleCrawlState))
+	mux.HandleFunc("/crawl/result", a.guarded(a.handleCrawlResult))
+	mux.HandleFunc("/crawl/list", a.guarded(a.handleCrawlList))
+	mux.HandleFunc("/crawl/rows", a.guarded(a.handleCrawlRows))
 	mux.HandleFunc("/art/", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		base := a.outDir

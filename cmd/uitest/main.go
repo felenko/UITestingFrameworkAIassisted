@@ -39,6 +39,8 @@ func main() {
 		os.Exit(cmdLocators(args))
 	case "schema":
 		os.Exit(cmdSchema(args))
+	case "crawl":
+		os.Exit(cmdCrawl(args))
 	case "-h", "--help", "help":
 		usage()
 		os.Exit(0)
@@ -61,6 +63,17 @@ Usage:
   uitest locators <session.yaml> [--approve <find-text>] [--approve-all] [--rm <find-text>]
                               Review/approve self-healing find: locators (default: list)
   uitest schema [-o <file>]   Emit the TestSession.yaml JSON Schema (for editors)
+  uitest crawl -pipe <name> [options]
+                              Discover a tree of screens from a running, already-logged-in
+                              app over its UiHooks pipe (dotnet/UiHooks)
+
+Crawl options:
+  -pipe <name>            UiHooks pipe name (required)
+  -out <dir>              Output dir (default ./test-results/<timestamp>)
+  -max-depth <n>          Max navigation hops from the start screen (default 3)
+  -max-screens <n>        Max screens to discover (default 200)
+  -denylist <a,b,c>       Extra denylist keywords, merged with the built-in list
+  -timeout <duration>     How long to wait for the pipe to become available (default 30s)
 
 Run options:
   --out <dir>            Output dir (default ./test-results/<timestamp>)

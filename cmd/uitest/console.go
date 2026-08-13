@@ -52,6 +52,10 @@ func (c *console) handle(e event.Event) {
 		fmt.Printf("  %s %s (%dms)\n", mark(e.Status), e.Status, e.DurationMs)
 	case event.RunFinished:
 		// summary printed by caller
+	case event.CrawlScreenDiscovered:
+		fmt.Printf("  · [%d] %s\n", e.Total, e.Human)
+	case event.CrawlFinished:
+		fmt.Printf("Crawl finished: %d screen(s) in %dms\n", e.Total, e.DurationMs)
 	case event.Log:
 		if lvl, ok := logLevels[e.Level]; ok && lvl <= c.level {
 			fmt.Fprintf(os.Stderr, "    [%s] %s\n", e.Level, e.Message)

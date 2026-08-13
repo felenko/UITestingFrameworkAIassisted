@@ -27,6 +27,10 @@ const (
 	RecordingBegan    Type = "recording.began"    // input recording started
 	RecordingUpdate   Type = "recording.update"   // a new action was captured
 	RecordingStopped  Type = "recording.stopped"  // recording ended
+
+	// Crawl mode (uitest crawl / GUI Crawl panel).
+	CrawlScreenDiscovered Type = "crawl.screen"   // a new screen was snapshotted
+	CrawlFinished         Type = "crawl.finished" // crawl run complete
 )
 
 // Event is a single progress message. Fields are populated as relevant to Type.

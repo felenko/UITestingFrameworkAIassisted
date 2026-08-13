@@ -40,6 +40,8 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
 .tree .folder-children{margin-left:16px;border-left:1px solid var(--border);padding-left:10px}
 .tree .folder.collapsed>.folder-children{display:none}
 .tree .folder-head input{cursor:pointer}
+.tree .search-match{background:rgba(74,158,255,.14);border-radius:4px}
+.tree .search-match-current{background:rgba(74,158,255,.32);border-radius:4px;outline:1px solid var(--accent)}
 .tree .step{color:var(--muted);font-size:13px;margin-left:10px}
 .tree .case-row{display:flex;align-items:center;gap:6px}
 .tree .cc-toggle{width:14px;color:var(--muted);text-align:center;cursor:pointer;user-select:none}
@@ -228,6 +230,7 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
     <button class="tab active" id="tabPicker" onclick="selectTab('picker')">Setup Session</button>
     <button class="tab" id="tabSession" onclick="selectTab('session')" disabled>Session Details</button>
     <button class="tab" id="tabReview" onclick="selectTab('review')">Review Results</button>
+    <button class="tab" id="tabCrawl" onclick="selectTab('crawl')">Crawl</button>
   </div>
   <button class="ghost" id="btnLive" onclick="show('live')" style="display:none">→ Live run</button>
 </div>
@@ -409,6 +412,39 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
     </div>
   </section>
 
+  <!-- CRAWL -->
+  <section id="crawl" class="hidden">
+    <div class="card">
+      <h2 style="margin-top:0">Crawl</h2>
+      <p class="muted">Attach to a running, already-logged-in app over its UiHooks pipe and discover a tree of screens: TabControls are switched automatically, everything else clickable gets one bounded, denylist-gated click. This does not launch the app or log in for you — start it yourself with <code>UIHOOKS_PIPE_NAME</code> set first.</p>
+      <div class="row">
+        <label>Pipe name <input id="crawlPipe" placeholder="VisualCasino.UiHooks" value="VisualCasino.UiHooks" style="width:220px"></label>
+        <label>Max depth <input id="crawlMaxDepth" type="number" value="3" style="width:70px"></label>
+        <label>Max screens <input id="crawlMaxScreens" type="number" value="200" style="width:80px"></label>
+        <button id="btnCrawlStart" onclick="crawlStart()">▶ Start Crawl</button>
+        <button class="ghost" onclick="crawlToggleDenylist()">Denylist…</button>
+        <button class="ghost" onclick="crawlOpenSaved()">Open saved…</button>
+      </div>
+      <div id="crawlDenylistPanel" class="hidden" style="margin-top:10px">
+        <label class="muted" style="display:block;margin-bottom:4px">Extra denylist keywords (comma-separated, merged with the built-in list — delete/save/pay/print/exit/… are always included)</label>
+        <input id="crawlDenylist" style="width:100%" placeholder="e.g. archive, purge-old">
+      </div>
+      <div id="crawlErr" class="muted" style="margin-top:10px;color:var(--fail);white-space:pre-wrap"></div>
+      <div class="row" id="crawlProgress" style="display:none;margin-top:10px">
+        <span class="chip running">running</span>
+        <span id="crawlProgressText" class="muted"></span>
+      </div>
+      <div class="muted" id="crawlSummary" style="margin-top:10px"></div>
+    </div>
+    <div class="row" id="crawlSearchBar" style="margin:10px 0">
+      <input id="crawlSearchInput" placeholder="Search id, label, value, type…" style="width:280px" oninput="crawlSearch(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();(event.shiftKey?crawlSearchPrev:crawlSearchNext)();}">
+      <button class="ghost" onclick="crawlSearchPrev()" title="Previous match (Shift+Enter)">◂</button>
+      <button class="ghost" onclick="crawlSearchNext()" title="Next match (Enter)">▸</button>
+      <span class="muted" id="crawlSearchCount"></span>
+    </div>
+    <div id="crawlTree" class="tree"></div>
+  </section>
+
 </div>
 
 <!-- Debug detach attach-back pill (shown when panel is popped out to browser) -->
@@ -465,10 +501,11 @@ let _debugPanelWindow=null;
 
 function show(id){
   currentSection=id;
-  for(const s of ['picker','overview','live','review'])document.getElementById(s).classList.toggle('hidden',s!==id);
+  for(const s of ['picker','overview','live','review','crawl'])document.getElementById(s).classList.toggle('hidden',s!==id);
   updateTabBar();
   updateOvBanner();
   if(id==='review')refreshReviewTab();
+  if(id==='crawl')refreshCrawlTab();
 }
 // selectTab is the tab bar's click handler. The "Session Details" tab covers
 // both the loaded-session view and the live-run view (they're one tab, not
@@ -477,13 +514,15 @@ function selectTab(tab){
   if(tab==='picker'){show('picker');return;}
   if(tab==='session'){if(!sessionLoaded)return;show(runActive?'live':'overview');return;}
   if(tab==='review'){show('review');return;}
+  if(tab==='crawl'){show('crawl');return;}
 }
 function updateTabBar(){
-  const map={picker:'picker',overview:'session',live:'session',review:'review'};
+  const map={picker:'picker',overview:'session',live:'session',review:'review',crawl:'crawl'};
   const active=map[currentSection];
   document.getElementById('tabPicker').classList.toggle('active',active==='picker');
   document.getElementById('tabSession').classList.toggle('active',active==='session');
   document.getElementById('tabReview').classList.toggle('active',active==='review');
+  document.getElementById('tabCrawl').classList.toggle('active',active==='crawl');
   document.getElementById('tabSession').disabled=!sessionLoaded;
 }
 
@@ -1734,6 +1773,340 @@ async function rvPostScreenshot(caseId,assertId,source,data){
     await fetchReviewCurrent(true);
     showToast('Evidence attached');
   }catch(e){showToast('Attach failed: '+(e.message||e),4000);}
+}
+
+// --- Crawl panel ---------------------------------------------------------
+// crawlResult mirrors crawl.Result (internal/core/crawl/crawl.go): {pipeName,
+// startedAt, finishedAt, screenCount, denylist, root}. root is a crawl.Screen
+// {reachedVia, snapshot, children}; snapshot is a uihooks.Node (PascalCase
+// fields on the wire, matching the UiHooks pipe protocol directly — Id,
+// TypeName, Value, IsEnabled, IsVisible, IsSelected, RowCount, ColumnCount,
+// Children). Full row/column data for a list control is deliberately not in
+// the snapshot (dotnet/UiHooks README's "rows" op) — fetched lazily here via
+// /crawl/rows only when a node with a non-null RowCount is expanded.
+let crawlResult=null, crawlPollTimer=null, crawlPolling=false;
+
+function refreshCrawlTab(){ fetchCrawlState(); }
+
+function crawlToggleDenylist(){document.getElementById('crawlDenylistPanel').classList.toggle('hidden');}
+
+async function crawlStart(){
+  const pipeName=document.getElementById('crawlPipe').value.trim();
+  const errEl=document.getElementById('crawlErr');
+  errEl.textContent='';
+  if(!pipeName){errEl.textContent='Pipe name is required.';return;}
+  const maxDepth=parseInt(document.getElementById('crawlMaxDepth').value,10)||3;
+  const maxScreens=parseInt(document.getElementById('crawlMaxScreens').value,10)||200;
+  const denylistRaw=document.getElementById('crawlDenylist').value.trim();
+  const denylist=denylistRaw?denylistRaw.split(',').map(s=>s.trim()).filter(Boolean):[];
+  document.getElementById('crawlTree').innerHTML='';
+  document.getElementById('crawlSummary').textContent='';
+  crawlResult=null;
+  crawlSearchReset();
+  try{
+    const r=await fetch('/crawl/start',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({pipeName,maxDepth,maxScreens,denylist,timeoutSeconds:30})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    startCrawlPoll();
+  }catch(e){errEl.textContent='Failed to start crawl: '+(e&&e.message?e.message:e);}
+}
+
+function startCrawlPoll(){
+  stopCrawlPoll();
+  crawlPolling=false;
+  document.getElementById('crawlProgress').style.display='flex';
+  document.getElementById('btnCrawlStart').disabled=true;
+  crawlPollTimer=setInterval(fetchCrawlState,500);
+  fetchCrawlState();
+}
+function stopCrawlPoll(){
+  if(crawlPollTimer){clearInterval(crawlPollTimer);crawlPollTimer=null;}
+  document.getElementById('btnCrawlStart').disabled=false;
+}
+
+async function fetchCrawlState(){
+  if(crawlPolling)return;
+  crawlPolling=true;
+  try{
+    const r=await fetch('/crawl/state');
+    const j=await r.json();
+    document.getElementById('crawlProgressText').textContent=(j.screens||0)+' screen(s) discovered…';
+    if(!j.running){
+      stopCrawlPoll();
+      document.getElementById('crawlProgress').style.display='none';
+      if(j.error)document.getElementById('crawlErr').textContent=j.error;
+      else if(j.hasResult)await loadCrawlResult();
+    }
+  }catch(_){}
+  finally{crawlPolling=false;}
+}
+
+async function loadCrawlResult(path){
+  const url=path?('/crawl/result?path='+encodeURIComponent(path)):'/crawl/result';
+  const r=await fetch(url);
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){document.getElementById('crawlErr').textContent=j.error||'Failed to load crawl result.';return;}
+  crawlResult=j;
+  renderCrawlResult(j);
+}
+
+function renderCrawlResult(result){
+  const started=result.startedAt?new Date(result.startedAt).toLocaleString():'';
+  let html=`<b>${result.screenCount}</b> screen(s) discovered via pipe <code>${esc(result.pipeName)}</code> — ${esc(started)}`;
+  if(result.hitScreenCap)html+=` <span style="color:var(--error)">— stopped at the max-screens cap, there may be more to find</span>`;
+  if((result.skipped||[]).length)html+=` <span class="muted" title="Denylisted, or the app rejected the action — see the saved JSON's &quot;skipped&quot; list for each one's reason">— ${result.skipped.length} candidate(s) not explored</span>`;
+  document.getElementById('crawlSummary').innerHTML=html;
+  const container=document.getElementById('crawlTree');
+  container.innerHTML='';
+  if(result.root)renderScreen(result.root,container,0);
+  crawlSearchReset();
+}
+
+// Search over the *rendered* tree rather than re-walking the raw crawl.Result
+// data: every piece of text a user would want to search (screen breadcrumb,
+// control id, inferred label, value, type name) is already baked into each
+// .folder-head's own text content by renderScreen/renderControlNode, so
+// matching against that directly covers all of it for free instead of
+// duplicating the same field list here. Matches only a head's *own* text —
+// not its collapsed descendants' — since folder-head and folder-children are
+// siblings, not nested, so textContent naturally excludes children anyway.
+let crawlSearchMatches=[],crawlSearchIndex=-1;
+
+function crawlSearchReset(){
+  crawlSearchMatches=[];crawlSearchIndex=-1;
+  const countEl=document.getElementById('crawlSearchCount');
+  if(countEl)countEl.textContent='';
+  const input=document.getElementById('crawlSearchInput');
+  if(input)input.value='';
+}
+
+function crawlSearch(query){
+  document.querySelectorAll('#crawlTree .search-match,#crawlTree .search-match-current')
+    .forEach(el=>el.classList.remove('search-match','search-match-current'));
+  crawlSearchMatches=[];crawlSearchIndex=-1;
+  const countEl=document.getElementById('crawlSearchCount');
+
+  query=query.trim().toLowerCase();
+  if(!query){if(countEl)countEl.textContent='';return;}
+
+  document.querySelectorAll('#crawlTree .folder-head').forEach(head=>{
+    if(head.textContent.toLowerCase().includes(query)){
+      head.classList.add('search-match');
+      crawlSearchMatches.push(head);
+    }
+  });
+
+  if(!crawlSearchMatches.length){if(countEl)countEl.textContent='No matches';return;}
+  crawlSearchGoTo(0);
+}
+
+function crawlSearchGoTo(index){
+  if(!crawlSearchMatches.length)return;
+  if(crawlSearchIndex>=0)crawlSearchMatches[crawlSearchIndex].classList.remove('search-match-current');
+  crawlSearchIndex=(index+crawlSearchMatches.length)%crawlSearchMatches.length;
+  const head=crawlSearchMatches[crawlSearchIndex];
+  // Expand every ancestor .folder so the match is actually visible — walk up
+  // via folder-children's parent .folder, since that's how renderScreen/
+  // renderControlNode nest them (folder > folder-children > folder > ...).
+  let folder=head.closest('.folder');
+  while(folder){
+    folder.classList.remove('collapsed');
+    const toggle=folder.querySelector(':scope>.folder-head>.fc-toggle');
+    if(toggle&&toggle.textContent==='▸')toggle.textContent='▾';
+    folder=folder.parentElement?folder.parentElement.closest('.folder'):null;
+  }
+  head.classList.add('search-match-current');
+  head.scrollIntoView({block:'center',behavior:'smooth'});
+  const countEl=document.getElementById('crawlSearchCount');
+  if(countEl)countEl.textContent=(crawlSearchIndex+1)+' / '+crawlSearchMatches.length;
+}
+
+function crawlSearchNext(){crawlSearchGoTo(crawlSearchIndex+1);}
+function crawlSearchPrev(){crawlSearchGoTo(crawlSearchIndex-1);}
+
+// renderScreen draws one crawl.Screen as a collapsible folder (root screen
+// starts expanded, everything else starts collapsed — mirrors buildTree's
+// case-folder pattern above), with its control tree and child screens nested
+// inside.
+function renderScreen(screen,container,depth,parentSnapshot){
+  const el=document.createElement('div');el.className='folder';
+  const head=document.createElement('div');head.className='folder-head';
+  const label=screen.reachedVia==='start'?'🏠 start':('→ '+displayReachedVia(screen.reachedVia,parentSnapshot));
+  const kids=screen.children||[];
+  head.innerHTML=`<span class="fc-toggle"></span><span class="folder-name">${esc(label)}</span> `+
+    `<span class="fcount">${kids.length?('('+kids.length+' more screen'+(kids.length===1?'':'s')+')'):''}</span>`;
+  head.addEventListener('click',()=>{
+    el.classList.toggle('collapsed');
+    head.querySelector('.fc-toggle').textContent=el.classList.contains('collapsed')?'▸':'▾';
+  });
+  const children=document.createElement('div');children.className='folder-children';
+  el.appendChild(head);el.appendChild(children);
+  container.appendChild(el);
+  if(screen.snapshot)renderControlNode(screen.snapshot,children);
+  // Each child's reachedVia is an id findCandidates found in *this* screen's
+  // own snapshot (that's where the click/tab-switch candidate came from) —
+  // pass it down so the child's breadcrumb can look up the real caption
+  // instead of showing the raw id.
+  for(const child of kids)renderScreen(child,children,depth+1,screen.snapshot);
+  if(depth>0)el.classList.add('collapsed');
+  head.querySelector('.fc-toggle').textContent=el.classList.contains('collapsed')?'▸':'▾';
+}
+
+// renderControlNode draws one uihooks.Node — always collapsed by default
+// since a real WPF/WinForms visual tree is many levels deeper than what's
+// useful to see at a glance (control-template chrome, panels, etc).
+function renderControlNode(node,container){
+  const kids=node.Children||[];
+  const el=document.createElement('div');el.className='folder collapsed';
+  const head=document.createElement('div');head.className='folder-head';
+  const badges=[];
+  if(node.RowCount!=null)badges.push(`<span class="tag">${node.RowCount} row${node.RowCount===1?'':'s'}${node.ColumnCount!=null?(' × '+node.ColumnCount+' col'+(node.ColumnCount===1?'':'s')):''}</span>`);
+  if(!node.IsEnabled)badges.push(`<span class="tag">disabled</span>`);
+  if(!node.IsVisible)badges.push(`<span class="tag">hidden</span>`);
+  // Prefer the control's actual visible caption (node.Value) as the bold
+  // label when there is one — a positional id like "MenuItem[6]" says
+  // nothing about what the control does, while its text ("Print") does.
+  // The id still shows, just demoted to a secondary hint, since it's what
+  // Load rows / any future interaction actually keys off.
+  const hasValue=node.Value!=null&&String(node.Value).trim()!=='';
+  const idLabel=displayLabel(node.Id)||node.TypeName;
+  let primary,secondary;
+  if(node.label){
+    // Go-side best-effort enrichment (internal/core/crawl's AttachNearbyLabels):
+    // an adjacent WinForms/WPF Label's text. Checked first and combined with
+    // the value (not just used as a fallback when there's no value) because
+    // a toggle control's own Value is always just "True"/"False" — never
+    // descriptive of *what* it toggles on its own — so "True CheckBox[12]"
+    // needs the nearby label just as much as a value-less TextBox does.
+    // Flagged as inferred since it's a sibling guess, not the control's own
+    // data.
+    primary=hasValue?`${node.label}: ${truncateStr(String(node.Value),40)}`:node.label;
+    secondary=` <span class="muted" style="opacity:.6">(${esc(idLabel)}, inferred label)</span>`;
+  }else if(hasValue){
+    primary=truncateStr(String(node.Value),40);
+    secondary=idLabel!==primary?` <span class="muted" style="opacity:.6">(${esc(idLabel)})</span>`:'';
+  }else{
+    primary=idLabel;
+    secondary='';
+  }
+  head.innerHTML=`<span class="fc-toggle">${kids.length?'▸':' '}</span>`+
+    `<span class="folder-name"><b>${esc(primary)}</b> <span class="muted">${esc(shortType(node.TypeName))}</span>${secondary}</span> `+
+    `<span class="fcount">${badges.join(' ')}</span>`;
+  if(kids.length){
+    head.style.cursor='pointer';
+    head.addEventListener('click',e=>{
+      if(e.target.closest('button'))return;
+      el.classList.toggle('collapsed');
+      head.querySelector('.fc-toggle').textContent=el.classList.contains('collapsed')?'▸':'▾';
+    });
+  }
+  const children=document.createElement('div');children.className='folder-children';
+  if(node.RowCount!=null){
+    const btn=document.createElement('button');
+    btn.className='ghost';btn.textContent='Load rows';
+    btn.style.cssText='font-size:11px;padding:2px 8px;margin-left:6px';
+    btn.addEventListener('click',async e=>{
+      e.stopPropagation();
+      btn.disabled=true;btn.textContent='Loading…';
+      try{
+        const r=await fetch('/crawl/rows?id='+encodeURIComponent(node.Id));
+        const j=await r.json().catch(()=>({}));
+        if(!r.ok){renderRowsError(j.error||('HTTP '+r.status),children);}
+        else if(!j.supported){renderRowsError('Row data not available.',children);}
+        else{renderRowsTable(j,children);}
+      }catch(err){renderRowsError(String(err&&err.message?err.message:err),children);}
+      btn.remove();
+    });
+    head.appendChild(btn);
+  }
+  el.appendChild(head);el.appendChild(children);
+  container.appendChild(el);
+  for(const child of kids)renderControlNode(child,children);
+}
+
+function renderRowsTable(data,container){
+  const table=document.createElement('table');
+  table.style.cssText='border-collapse:collapse;margin:4px 0 8px;font-size:12px';
+  const thead=document.createElement('tr');
+  for(const col of (data.columns||[]))thead.innerHTML+=`<th style="text-align:left;border-bottom:1px solid var(--border);padding:2px 8px;color:var(--muted)">${esc(col)}</th>`;
+  table.appendChild(thead);
+  (data.rows||[]).forEach((row,i)=>{
+    const tr=document.createElement('tr');
+    if((data.selectedIndices||[]).includes(i))tr.style.background='rgba(74,158,255,.12)';
+    for(const cell of row)tr.innerHTML+=`<td style="padding:2px 8px;border-bottom:1px solid var(--border)">${esc(cell)}</td>`;
+    table.appendChild(tr);
+  });
+  container.insertBefore(table,container.firstChild);
+}
+function renderRowsError(msg,container){
+  const p=document.createElement('div');p.className='muted';p.style.margin='4px 0';p.textContent=msg+' (row data needs the crawl\'s live pipe connection — reopening a saved crawl from disk can\'t fetch it.)';
+  container.insertBefore(p,container.firstChild);
+}
+
+function shortType(t){if(!t)return'';const i=t.lastIndexOf('.');return i>=0?t.slice(i+1):t;}
+// displayLabel shortens an unnamed node's id for display only. A node with
+// no AutomationId/Name gets a positional id that bakes in its *entire*
+// ancestor path (e.g. "MainShellWindow/Border[0]/AdornerDecorator[0]/.../CheckBox[0]")
+// so the id stays a valid, unique key for get/set/click/rows — but that
+// full path is unreadable in a tree that's already nested by structure.
+// Only the last path segment is shown; the full node.Id is still what's
+// used for any actual pipe call (e.g. the Load rows fetch).
+function displayLabel(id){
+  if(!id)return'';
+  const i=id.lastIndexOf('/');
+  return i>=0?id.slice(i+1):id;
+}
+// displayReachedVia resolves a Screen.reachedVia value — either a bare
+// control id (leaf click) or "id=value" (a tab switch) — to its real
+// caption. Screen.reachedVia is only ever an id string; the caption lives on
+// a control *node*, found in parentSnapshot (the screen this action was
+// taken from — the same tree the crawl engine's findCandidates searched to
+// find this id in the first place). Falls back to the shortened id itself
+// when no caption is found there (e.g. an icon-only control with no text).
+function displayReachedVia(reachedVia,parentSnapshot){
+  if(!reachedVia||reachedVia==='start')return reachedVia;
+  const eq=reachedVia.indexOf('=');
+  const id=eq>=0?reachedVia.slice(0,eq):reachedVia;
+  if(eq>=0){
+    // Tab switch ("id=value"): never use the TabControl's own node.Value as
+    // the left-hand label — that's whichever *sibling* tab happened to be
+    // selected at the moment the parent screen was captured, completely
+    // incidental to which control is being switched. Every sibling switch
+    // from the same parent (e.g. "Disp Search"=IR Search, =DL Search, =Case
+    // Search, ...) would otherwise all show the identical, misleading
+    // left-hand label, looking like they're nested under it rather than
+    // being independent siblings. The id itself (usually positional, e.g.
+    // "TabControl[0]") is less pretty but never misleading.
+    return displayLabel(id)+'='+reachedVia.slice(eq+1);
+  }
+  const node=parentSnapshot?findNodeById(parentSnapshot,id):null;
+  const caption=node&&node.Value!=null&&String(node.Value).trim()!==''?String(node.Value).trim():null;
+  return caption!=null?truncateStr(caption,40):displayLabel(id);
+}
+
+function findNodeById(node,id){
+  if(node.Id===id)return node;
+  for(const c of (node.Children||[])){
+    const found=findNodeById(c,id);
+    if(found)return found;
+  }
+  return null;
+}
+function truncateStr(s,n){return s.length<=n?s:s.slice(0,n-1)+'…';}
+
+async function crawlOpenSaved(){
+  const errEl=document.getElementById('crawlErr');
+  try{
+    const r=await fetch('/crawl/list');
+    const j=await r.json();
+    const list=j.crawls||[];
+    if(!list.length){errEl.textContent='No saved crawls found.';return;}
+    const lines=list.slice(0,20).map((c,i)=>`${i+1}. ${c.path} (${new Date(c.modTime).toLocaleString()})`).join('\n');
+    const choice=prompt('Saved crawls (most recent first):\n'+lines+'\n\nEnter a number to open:');
+    const idx=parseInt(choice,10)-1;
+    if(idx>=0&&idx<list.length){errEl.textContent='';await loadCrawlResult(list[idx].path);}
+  }catch(e){errEl.textContent='Failed to list saved crawls: '+(e&&e.message?e.message:e);}
 }
 
 // Lightbox for review screenshots (mirrors internal/core/report/assets/report.js).

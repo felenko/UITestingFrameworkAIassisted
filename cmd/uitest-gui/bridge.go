@@ -19,12 +19,14 @@ import (
 	webview "github.com/webview/webview_go"
 	"gopkg.in/yaml.v3"
 
+	"github.com/felenko/uitest/internal/core/crawl"
 	"github.com/felenko/uitest/internal/core/event"
 	"github.com/felenko/uitest/internal/core/platform"
 	"github.com/felenko/uitest/internal/core/report"
 	"github.com/felenko/uitest/internal/core/result"
 	"github.com/felenko/uitest/internal/core/runner"
 	"github.com/felenko/uitest/internal/core/session"
+	"github.com/felenko/uitest/internal/core/uihooks"
 )
 
 // app holds GUI state and the Go↔JS bridge (docs/04 §4).
@@ -51,6 +53,18 @@ type app struct {
 	reviewOutDir     string // directory holding reviewResults' screenshots/report.html
 	reviewSourcePath string // the results.json path itself, for re-save
 	reviewShotSeq    int    // monotonic counter for manually attached evidence filenames
+
+	// Crawl state: independent of sessionPath/outDir/reviewResults above —
+	// a crawl attaches to a running app over its UiHooks pipe, it doesn't
+	// load or run a YAML session. See crawl.go.
+	crawlMu         sync.Mutex
+	crawlRunning    bool
+	crawlScreens    int
+	crawlErr        string
+	crawlResult     *crawl.Result
+	crawlResultPath string
+	crawlHitCap     bool            // true when the finished crawl stopped due to -max-screens, not exhaustion
+	crawlClient     *uihooks.Client // kept open after Run() so /crawl/rows can lazily fetch row data
 
 	pauseMu sync.Mutex
 	paused  bool
