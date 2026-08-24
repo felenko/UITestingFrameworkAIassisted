@@ -15,7 +15,7 @@ import (
 // reasoning and no AI.
 func isDeterministicAssert(action string) bool {
 	switch action {
-	case "assert_window", "assert_element", "assert_dialog", "assert_sql":
+	case "assert_window", "assert_element", "assert_dialog", "assert_sql", "assert_uihook":
 		return true
 	}
 	return false
@@ -55,6 +55,8 @@ func (r *Runner) deterministicCheck(ctx context.Context, a *session.Command) (ve
 		return r.checkDialog(a)
 	case "assert_sql":
 		return r.checkSQL(ctx, a)
+	case "assert_uihook":
+		return r.checkUiHook(ctx, a)
 	}
 	return false, "", "", fmt.Errorf("not a deterministic assert: %s", a.Action)
 }

@@ -26,6 +26,7 @@ type SessionInfo struct {
 	Application Application    `yaml:"application"`
 	Browser     *BrowserConfig `yaml:"browser"` // optional; opens a browser for web automation
 	Database    *Database      `yaml:"database"`
+	UiHooks     *UiHooksConfig `yaml:"uihooks"` // optional; enables uihook_*/assert_uihook commands
 	AI          AI             `yaml:"ai"`
 	Settings    Settings       `yaml:"settings"`
 
@@ -66,6 +67,18 @@ type Database struct {
 	Encrypt                string   `yaml:"encrypt"`                // disable | false | true | mandatory (default: disable)
 	TrustServerCertificate *bool    `yaml:"trustServerCertificate"` // default true when encrypt is not "disable"
 	Timeout                Duration `yaml:"timeout"`                // connection timeout (default 15s)
+}
+
+// UiHooksConfig configures the UiHooks named-pipe connection used by the
+// uihook_click/uihook_set/uihook_get/uihook_select_rows/uihook_focus_window/
+// uihook_close_window/assert_uihook commands — a deterministic, ID-based
+// alternative to UIA/coordinate targeting for apps that embed
+// UiHookServer.StartIfEnabled (dotnet/UiHooks/README.md). Pipe supports
+// ${var} interpolation. The connection is opened lazily on the first such
+// command and reused for the rest of the run.
+type UiHooksConfig struct {
+	Pipe    string   `yaml:"pipe"`    // matches UIHOOKS_PIPE_NAME on the app under test
+	Timeout Duration `yaml:"timeout"` // how long to wait for the pipe to appear (default 30s)
 }
 
 // Application describes the program under test.
@@ -244,11 +257,11 @@ type Command struct {
 	Store    string `yaml:"store"`
 	Baseline string `yaml:"baseline"`
 
-	// Deterministic assertions (assert_window | assert_element | assert_dialog).
-	// These read the UI Automation tree / window list directly — no AI cost.
-	State    string     `yaml:"state"`    // assert_element: enabled|disabled|selected|checked|unchecked
-	Equals   string     `yaml:"equals"`   // assert_element / assert_dom attr: expected value
-	Contains string     `yaml:"contains"` // assert_element / assert_dom: value/text must contain this
+	// Deterministic assertions (assert_window | assert_element | assert_dialog | assert_uihook).
+	// These read the UI Automation tree / window list / UiHooks pipe directly — no AI cost.
+	State    string     `yaml:"state"`    // assert_element: enabled|disabled|selected|checked|unchecked. assert_uihook: enabled|disabled|visible|hidden|selected|unselected
+	Equals   string     `yaml:"equals"`   // assert_element / assert_dom attr / assert_uihook: expected value
+	Contains string     `yaml:"contains"` // assert_element / assert_dom / assert_uihook: value/text must contain this
 	Buttons  StringList `yaml:"buttons"`  // assert_dialog: the dialog must expose buttons with these names
 
 	// Web / DOM commands (navigate | assert_dom | read_dom | js_exec).
@@ -258,7 +271,7 @@ type Command struct {
 	URL      string `yaml:"url"`      // navigate: destination URL
 	Selector string `yaml:"selector"` // assert_dom / read_dom: CSS selector (alternative to target.selector)
 	XPath    string `yaml:"xpath"`    // assert_dom / read_dom: XPath expression
-	Value    string `yaml:"value"`    // assert_dom: .value must equal this
+	Value    string `yaml:"value"`    // assert_dom: .value must equal this. uihook_set: the value to write
 	Attr     string `yaml:"attr"`     // assert_dom / read_dom: attribute name to check or read
 	Property string `yaml:"property"` // read_dom: which property to read — text | value | attr (default: text)
 	Script   string `yaml:"script"`   // js_exec: JavaScript expression or statement block
@@ -267,15 +280,29 @@ type Command struct {
 	// against session.database; Params are bound as named SQL parameters
 	// (never string-concatenated) so values can't break out of the query.
 	// Column selects which result column a scalar check/store reads (default:
-	// the first column). RowCount is an exact expected row count for assert_sql.
+	// the first column). RowCount is an exact expected row count for
+	// assert_sql, or an exact expected row count for assert_uihook (a
+	// list/grid control's RowCount, from UiHooks.ElementSnapshot — or, when
+	// Rows is set, the actual number of rows returned by UiHooks.Client.Rows).
 	Query    string            `yaml:"query"`
 	Params   map[string]string `yaml:"params"`
 	Column   string            `yaml:"column"`
 	RowCount *int              `yaml:"rowCount"`
 
+	// assert_uihook: when true, Equals/Contains/RowCount are evaluated against
+	// the target list/grid's full row/column data (UiHooks.Client.Rows — every
+	// cell's display text) instead of the target's single aggregate Value —
+	// e.g. confirming a search actually returned a row containing a given
+	// name, not just that the grid control exists.
+	Rows bool `yaml:"rows"`
+
 	// Identity / labelling (used mostly on assert entries).
 	ID    string `yaml:"id"`
 	Human string `yaml:"human"`
+
+	// uihook_select_rows: zero-based row indices to select (replaces the
+	// current selection). Empty/omitted clears the selection.
+	Indices []int `yaml:"indices"`
 
 	// Per-command overrides.
 	Provider string   `yaml:"provider"`

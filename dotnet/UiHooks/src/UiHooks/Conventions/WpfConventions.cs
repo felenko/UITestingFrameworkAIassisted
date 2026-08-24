@@ -157,24 +157,29 @@ internal static class WpfConventions
 
     /// <summary>Column headers (<see cref="DataGridColumn.Header"/>), per-row cell text, and
     /// selected indices for a <see cref="DataGrid"/>. Cell text prefers a bound column's simple
-    /// property path (same rule as <see cref="GetSelectorItemText"/>'s DisplayMemberPath),
-    /// falling back to the row item's <c>ToString()</c>.</summary>
+    /// property path (same rule as <see cref="GetSelectorItemText"/>'s DisplayMemberPath) or,
+    /// for a <see cref="DataGridTemplateColumn"/>, the property path bound inside its
+    /// CellTemplate (see <see cref="BuildCellTextGetter"/>) — falling back to the row item's
+    /// <c>ToString()</c> only when neither resolves.</summary>
     private static ListData GetDataGridData(object o)
     {
         var grid = (DataGrid)o;
         var columns = new List<string>(grid.Columns.Count);
-        foreach (var column in grid.Columns)
+        var cellTextGetters = new Func<object, string>[grid.Columns.Count];
+        for (var i = 0; i < grid.Columns.Count; i++)
         {
+            var column = grid.Columns[i];
             columns.Add(column.Header?.ToString() ?? string.Empty);
+            cellTextGetters[i] = BuildCellTextGetter(column);
         }
 
         var rows = new List<IReadOnlyList<string>>(grid.Items.Count);
         foreach (var item in grid.Items)
         {
             var cells = new List<string>(columns.Count);
-            foreach (var column in grid.Columns)
+            foreach (var getter in cellTextGetters)
             {
-                cells.Add(GetDataGridCellText(column, item));
+                cells.Add(getter(item));
             }
 
             rows.Add(cells);
@@ -196,18 +201,90 @@ internal static class WpfConventions
         }
     }
 
-    private static string GetDataGridCellText(DataGridColumn column, object item)
+    /// <summary>
+    /// Resolves how to read one column's per-row display text once per snapshot, not once per
+    /// row: a bound column reads its Binding's simple property path directly. A
+    /// <see cref="DataGridTemplateColumn"/> (no single Binding — the common
+    /// "&lt;TextBlock Text=\"{Binding Foo}\"/&gt;" cell template pattern, e.g. every column of
+    /// VC8's SIN Alerts grid) has its CellTemplate's bound property path extracted once via
+    /// <see cref="FindTemplateTextBindingPath"/> instead of instantiating/evaluating a live
+    /// cell per row. Anything else — or a resolved path that doesn't exist on the row's item
+    /// type — falls back to the item's <c>ToString()</c>.
+    /// </summary>
+    private static Func<object, string> BuildCellTextGetter(DataGridColumn column)
     {
-        if (column is DataGridBoundColumn { Binding: Binding binding })
+        string? propertyPath = column switch
         {
-            var text = GetSimplePropertyText(item, binding.Path.Path);
-            if (text is not null)
+            DataGridBoundColumn { Binding: Binding binding } => binding.Path.Path,
+            DataGridTemplateColumn { CellTemplate: DataTemplate template } => TryFindTemplateTextBindingPath(template),
+            _ => null
+        };
+
+        if (propertyPath is null)
+        {
+            return item => item.ToString() ?? string.Empty;
+        }
+
+        return item => GetSimplePropertyText(item, propertyPath) ?? item.ToString() ?? string.Empty;
+    }
+
+    private static string? TryFindTemplateTextBindingPath(DataTemplate template)
+    {
+        try
+        {
+            return template.LoadContent() is DependencyObject root ? FindTextBindingPath(root) : null;
+        }
+        catch
+        {
+            // Some templates can't be loaded outside their original context (e.g. a converter
+            // registered only on the live element) — cell text just falls back to ToString().
+            return null;
+        }
+    }
+
+    /// <summary>Walks an unbound (freshly <see cref="DataTemplate.LoadContent"/>-ed) element
+    /// tree for the first TextBlock/Run/ContentControl markup binding, returning its simple
+    /// property path without ever evaluating the binding or attaching the tree to a live
+    /// visual parent.</summary>
+    private static string? FindTextBindingPath(DependencyObject element)
+    {
+        if (element is TextBlock textBlock)
+        {
+            if (BindingOperations.GetBinding(textBlock, TextBlock.TextProperty) is { Path.Path: string textPath })
             {
-                return text;
+                return textPath;
+            }
+
+            foreach (var inline in textBlock.Inlines)
+            {
+                if (inline is Run run && BindingOperations.GetBinding(run, Run.TextProperty) is { Path.Path: string runPath })
+                {
+                    return runPath;
+                }
+            }
+        }
+        else if (element is ContentControl contentControl
+                 && BindingOperations.GetBinding(contentControl, ContentControl.ContentProperty) is { Path.Path: string contentPath })
+        {
+            return contentPath;
+        }
+
+        if (element is not Visual)
+        {
+            return null;
+        }
+
+        var childCount = VisualTreeHelper.GetChildrenCount(element);
+        for (var i = 0; i < childCount; i++)
+        {
+            if (VisualTreeHelper.GetChild(element, i) is DependencyObject child
+                && FindTextBindingPath(child) is string found)
+            {
+                return found;
             }
         }
 
-        return item.ToString() ?? string.Empty;
+        return null;
     }
 
     /// <summary>Column headers (<see cref="GridViewColumn.Header"/>), per-row cell text, and

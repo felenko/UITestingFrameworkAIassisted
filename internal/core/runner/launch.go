@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,13 @@ func (r *Runner) launchApp(ctx context.Context) error {
 	cmd := exec.Command(path, args...)
 	if app.WorkingDir != "" {
 		cmd.Dir = r.bag.Expand(app.WorkingDir)
+	}
+	// UiHookServer.StartIfEnabled (dotnet/UiHooks/README.md) only listens when
+	// UIHOOKS_PIPE_NAME is set in the app's own environment before it starts —
+	// derive it from session.uihooks.pipe so a session that declares uihooks
+	// doesn't also need the tester to export the var by hand before launch.
+	if cfg := r.sess.Session.UiHooks; cfg != nil && cfg.Pipe != "" {
+		cmd.Env = append(os.Environ(), "UIHOOKS_PIPE_NAME="+r.bag.Expand(cfg.Pipe))
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %q: %w", path, err)
@@ -218,6 +226,16 @@ func (r *Runner) restartAndRecover(ctx context.Context, caseID string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	// Close the pipe BEFORE killing the host, not after: a named-pipe instance
+	// only leaves the kernel once every handle on it is gone, so killing the
+	// server while our client handle is still open leaves a half-closed
+	// instance behind under the same name. The relaunched app then cannot
+	// claim the name (UiHookServer creates it with maxNumberOfServerInstances:
+	// 1), and every later connect resolves instantly to the orphan and fails
+	// on its first write with "the pipe is being closed". Dropping the cached
+	// client here also makes the next uihook_*/assert_uihook command reconnect
+	// against the relaunched process's pipe.
+	r.closeUiHooks()
 	r.forceKillApp()
 	if err := r.launchApp(ctx); err != nil {
 		return fmt.Errorf("relaunch after case failure: %w", err)

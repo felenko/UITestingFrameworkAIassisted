@@ -92,6 +92,16 @@ type Client struct {
 	mu     sync.Mutex
 	conn   io.ReadWriteCloser
 	reader *bufio.Scanner
+	// dial reopens the pipe after a dead connection is detected. Injected so
+	// tests can exercise the reconnect path without a real named pipe.
+	dial func() (io.ReadWriteCloser, error)
+}
+
+// newScanner wraps a connection in the response reader used for every call.
+func newScanner(conn io.ReadWriteCloser) *bufio.Scanner {
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // a full-tree snapshot can exceed the 64KB default token size
+	return scanner
 }
 
 // Connect dials a UiHooks pipe by name (e.g. "VisualCasino.UiHooks" — not the
@@ -100,18 +110,44 @@ type Client struct {
 // StartIfEnabled — for the VisualCasino apps that's after the operator has
 // logged in, so callers should expect to wait.
 func Connect(pipeName string, timeout time.Duration) (*Client, error) {
-	conn, err := dialPipe(pipeName, timeout)
+	dial := func() (io.ReadWriteCloser, error) { return dialPipe(pipeName, timeout) }
+	conn, err := dial()
 	if err != nil {
 		return nil, err
 	}
-
-	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024) // a full-tree snapshot can exceed the 64KB default token size
-	return &Client{conn: conn, reader: scanner}, nil
+	return &Client{conn: conn, reader: newScanner(conn), dial: dial}, nil
 }
 
 // Close closes the underlying pipe connection.
-func (c *Client) Close() error { return c.conn.Close() }
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return nil
+	}
+	err := c.conn.Close()
+	c.conn = nil
+	return err
+}
+
+// redial drops the current connection and opens a fresh one. Callers must hold
+// c.mu. Only ever called after a failed write — see call.
+func (c *Client) redial() error {
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+	if c.dial == nil {
+		return errors.New("uihooks: connection is closed")
+	}
+	conn, err := c.dial()
+	if err != nil {
+		return err
+	}
+	c.conn = conn
+	c.reader = newScanner(conn)
+	return nil
+}
 
 type envelope struct {
 	OK    bool            `json:"ok"`
@@ -128,8 +164,25 @@ func (c *Client) call(req map[string]any) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, err := c.conn.Write(append(line, '\n')); err != nil {
-		return nil, fmt.Errorf("uihooks: write request: %w", err)
+	if c.conn == nil {
+		return nil, errors.New("uihooks: connection is closed")
+	}
+
+	// A failed write means the request never reached the server, so re-sending
+	// it cannot double-apply a click/set — reconnect and send once more. This
+	// is the exact shape of a connection left dead by a host restart: the pipe
+	// name still resolves and the connection still opens, and only the first
+	// write reports the loss ("The pipe is being closed"). Read failures are
+	// deliberately NOT retried: there the request did reach the server and may
+	// already have taken effect.
+	payload := append(line, '\n')
+	if _, err := c.conn.Write(payload); err != nil {
+		if rerr := c.redial(); rerr != nil {
+			return nil, fmt.Errorf("uihooks: write request: %w (reconnect failed: %v)", err, rerr)
+		}
+		if _, rerr := c.conn.Write(payload); rerr != nil {
+			return nil, fmt.Errorf("uihooks: write request after reconnect: %w", rerr)
+		}
 	}
 
 	if !c.reader.Scan() {

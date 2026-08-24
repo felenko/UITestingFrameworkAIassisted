@@ -27,12 +27,22 @@ var knownActions = map[string]bool{
 	"execute_script": true,
 	// database (no AI; requires session.database)
 	"query_sql": true, "execute_sql": true, "assert_sql": true,
+	// uihooks pipe (no AI; requires session.uihooks)
+	"uihook_click": true, "uihook_set": true, "uihook_get": true,
+	"uihook_select_rows": true, "uihook_focus_window": true, "uihook_close_window": true,
+	"assert_uihook": true,
 }
 
 // elementStates are the accepted values for assert_element's `state` field.
 var elementStates = map[string]bool{
 	"enabled": true, "disabled": true, "selected": true,
 	"checked": true, "unchecked": true,
+}
+
+// uiHookStates are the accepted values for assert_uihook's `state` field.
+var uiHookStates = map[string]bool{
+	"enabled": true, "disabled": true, "visible": true,
+	"hidden": true, "selected": true, "unselected": true,
 }
 
 var knownProviders = map[string]bool{"claude": true, "codex": true, "cursor": true}
@@ -42,6 +52,12 @@ var knownInterpreters = map[string]bool{"powershell": true, "cmd": true, "python
 var knownDBDrivers = map[string]bool{"mssql": true}
 
 var sqlActions = map[string]bool{"query_sql": true, "execute_sql": true, "assert_sql": true}
+
+var uiHookActions = map[string]bool{
+	"uihook_click": true, "uihook_set": true, "uihook_get": true,
+	"uihook_select_rows": true, "uihook_focus_window": true, "uihook_close_window": true,
+	"assert_uihook": true,
+}
 
 // ValidationError aggregates all problems found in a session file so the user
 // sees everything at once.
@@ -127,6 +143,10 @@ func Validate(s *Session) error {
 		v.add("session.database is required when a query_sql/execute_sql/assert_sql command is used")
 	}
 
+	if v.usesUiHooks && (s.Session.UiHooks == nil || strings.TrimSpace(s.Session.UiHooks.Pipe) == "") {
+		v.add("session.uihooks.pipe is required when a uihook_*/assert_uihook command is used")
+	}
+
 	if len(v.problems) > 0 {
 		return &ValidationError{Problems: v.problems}
 	}
@@ -134,8 +154,9 @@ func Validate(s *Session) error {
 }
 
 type validator struct {
-	problems []string
-	usesSQL  bool
+	problems    []string
+	usesSQL     bool
+	usesUiHooks bool
 }
 
 func (v *validator) add(format string, args ...any) {
@@ -182,6 +203,9 @@ func (v *validator) checkCommand(where string, c *Command) {
 	}
 	if sqlActions[c.Action] {
 		v.usesSQL = true
+	}
+	if uiHookActions[c.Action] {
+		v.usesUiHooks = true
 	}
 
 	if c.Provider != "" && !knownProviders[c.Provider] {
@@ -320,6 +344,30 @@ func (v *validator) checkCommand(where string, c *Command) {
 		}
 		if c.RowCount != nil && *c.RowCount < 0 {
 			v.add("%s: assert_sql rowCount must be >= 0", where)
+		}
+		v.checkExpect(where, c.Expect)
+
+	case "uihook_click", "uihook_get", "uihook_select_rows":
+		if c.Target == nil || strings.TrimSpace(c.Target.ID) == "" {
+			v.add("%s: %s requires a target { id }", where, c.Action)
+		}
+	case "uihook_set":
+		if c.Target == nil || strings.TrimSpace(c.Target.ID) == "" {
+			v.add("%s: uihook_set requires a target { id }", where)
+		}
+		if c.Value == "" {
+			v.add("%s: uihook_set requires value", where)
+		}
+	case "uihook_close_window":
+		if c.Target == nil || strings.TrimSpace(c.Target.Window) == "" {
+			v.add("%s: uihook_close_window requires a target { window }", where)
+		}
+	case "assert_uihook":
+		if c.Target == nil || strings.TrimSpace(c.Target.ID) == "" {
+			v.add("%s: assert_uihook requires a target { id }", where)
+		}
+		if c.State != "" && !uiHookStates[strings.ToLower(c.State)] {
+			v.add("%s: assert_uihook state %q must be enabled|disabled|visible|hidden|selected|unselected", where, c.State)
 		}
 		v.checkExpect(where, c.Expect)
 

@@ -117,9 +117,11 @@ type Runner struct {
 	inputWatcher  platform.InputWatcher
 	topmostForced map[uintptr]forcedWindow // windows we forced topmost, keyed by handle
 
-	brw   browser.Driver // lazily opened; nil until the first web command
-	sqlDB *sql.DB         // lazily opened; nil until the first query_sql/execute_sql/assert_sql command
+	brw           browser.Driver // lazily opened; nil until the first web command
+	sqlDB         *sql.DB        // lazily opened; nil until the first query_sql/execute_sql/assert_sql command
+	uihooksClient uiHooksPipe    // lazily opened; nil until the first uihook_*/assert_uihook command
 
+	curCase       string // id of the case currently executing (tags log events)
 	provider      string
 	model         string
 	usedCandidate bool // any assert fell back to a candidate baseline
@@ -164,7 +166,9 @@ func (r *Runner) logf(level, format string, args ...any) {
 	if r.logFile != nil {
 		fmt.Fprintf(r.logFile, "%s [%s] %s\n", time.Now().Format(time.RFC3339), level, msg)
 	}
-	r.bus.Log(level, msg)
+	// Tagging log events with the executing case lets the GUI filter the live
+	// log down to a single case. Empty between cases (session-level lines).
+	r.bus.Publish(event.Event{Type: event.Log, Level: level, Message: msg, CaseID: r.curCase})
 }
 
 // Run executes the session and returns the results plus a process exit code
@@ -176,6 +180,7 @@ func (r *Runner) Run(ctx context.Context) (res *result.Results, code int) {
 		}
 	}()
 	defer r.closeSQL()
+	defer r.closeUiHooks()
 
 	results := &result.Results{
 		Session:       r.sess.Session.Name,

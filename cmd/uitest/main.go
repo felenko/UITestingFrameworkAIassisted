@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 
 	"github.com/felenko/uitest/internal/core/event"
 	"github.com/felenko/uitest/internal/core/report"
@@ -41,6 +42,8 @@ func main() {
 		os.Exit(cmdSchema(args))
 	case "crawl":
 		os.Exit(cmdCrawl(args))
+	case "coverage":
+		os.Exit(cmdCoverage(args))
 	case "-h", "--help", "help":
 		usage()
 		os.Exit(0)
@@ -66,6 +69,9 @@ Usage:
   uitest crawl -pipe <name> [options]
                               Discover a tree of screens from a running, already-logged-in
                               app over its UiHooks pipe (dotnet/UiHooks)
+  uitest coverage -session <file.yaml> -crawl <file.json> [-out <file.json>] [-all]
+                              Which of a saved crawl's interactive controls the session's
+                              steps/asserts actually reference — no live app needed
 
 Crawl options:
   -pipe <name>            UiHooks pipe name (required)
@@ -79,6 +85,7 @@ Run options:
   --out <dir>            Output dir (default ./test-results/<timestamp>)
   --ai <provider>        claude | codex | cursor
   --filter <glob>        Run only cases whose id/tags match
+  --ids <id,id,...>      Run only these exact case ids (takes precedence over --filter)
   --fail-fast            Stop on first failed case
   --dry-run              Validate + print plan; don't launch or act
   --headed / --headless  Whether an interactive desktop is expected (default headed)
@@ -97,6 +104,7 @@ func cmdRun(args []string) int {
 	out := fs.String("out", "", "output dir")
 	ai := fs.String("ai", "", "AI provider override")
 	filter := fs.String("filter", "", "case id/tag glob")
+	ids := fs.String("ids", "", "comma-separated exact case ids to run (takes precedence over --filter)")
 	failFast := fs.Bool("fail-fast", false, "stop on first failure")
 	dryRun := fs.Bool("dry-run", false, "validate + plan only")
 	headed := fs.Bool("headed", true, "interactive desktop expected")
@@ -118,10 +126,20 @@ func cmdRun(args []string) int {
 		return 2
 	}
 
+	var idList []string
+	if strings.TrimSpace(*ids) != "" {
+		for _, id := range strings.Split(*ids, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				idList = append(idList, id)
+			}
+		}
+	}
+
 	opts := runner.Options{
 		OutDir:        *out,
 		Provider:      *ai,
 		Filter:        *filter,
+		IDs:           idList,
 		DryRun:        *dryRun,
 		Headed:        *headed && !*headless,
 		TimeoutScale:  *timeoutScale,

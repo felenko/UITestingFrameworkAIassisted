@@ -196,6 +196,20 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 	case "execute_sql":
 		return r.executeSQLExec(ctx, cmd)
 
+	// --- uihooks pipe (deterministic, ID-based; see dotnet/UiHooks/README.md) ---
+	case "uihook_click":
+		return r.executeUiHookClick(ctx, cmd)
+	case "uihook_set":
+		return r.executeUiHookSet(ctx, cmd)
+	case "uihook_get":
+		return r.executeUiHookGet(ctx, cmd)
+	case "uihook_select_rows":
+		return r.executeUiHookSelectRows(ctx, cmd)
+	case "uihook_focus_window":
+		return r.executeUiHookFocusWindow(ctx, cmd)
+	case "uihook_close_window":
+		return r.executeUiHookCloseWindow(ctx, cmd)
+
 	// --- control flow ---
 	case "wait_for":
 		cond := cmd.WaitCondition
@@ -288,7 +302,7 @@ func (r *Runner) executeCommand(ctx context.Context, cmd *session.Command, sr *r
 		r.logf("info", "read_text_ai stored %s=%q", cmd.Store, value)
 		return nil
 
-	case "assert_window", "assert_element", "assert_dialog", "assert_sql":
+	case "assert_window", "assert_element", "assert_dialog", "assert_sql", "assert_uihook":
 		// Mid-scenario deterministic gate: fail the step if the check doesn't hold.
 		name := fmt.Sprintf("%s_step-%02d_assert.png", caseID, sr.Index)
 		if rel, err := r.captureAndSave(nil, name); err == nil {

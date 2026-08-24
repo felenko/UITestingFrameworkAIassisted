@@ -290,6 +290,88 @@
               "query"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "uihook_click",
+                  "uihook_get",
+                  "uihook_select_rows",
+                  "assert_uihook"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "uihook_set"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "target",
+              "value"
+            ],
+            "properties": {
+              "target": {
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "uihook_close_window"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "target"
+            ],
+            "properties": {
+              "target": {
+                "required": [
+                  "window"
+                ]
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -301,6 +383,7 @@
             "assert_dom",
             "assert_element",
             "assert_sql",
+            "assert_uihook",
             "assert_window",
             "close_popup",
             "close_window",
@@ -327,6 +410,12 @@
             "resize_window",
             "screenshot",
             "type_text",
+            "uihook_click",
+            "uihook_close_window",
+            "uihook_focus_window",
+            "uihook_get",
+            "uihook_select_rows",
+            "uihook_set",
             "wait",
             "wait_for"
           ],
@@ -440,22 +529,22 @@
         },
         "store": {
           "type": "string",
-          "description": "read_text_ai/read_dom/js_exec/execute_script/query_sql/execute_sql: variable name to store the resulting value (extracted text, DOM value, script stdout, query column, rows affected) in."
+          "description": "read_text_ai/read_dom/js_exec/execute_script/query_sql/execute_sql/uihook_get: variable name to store the resulting value (extracted text, DOM value, script stdout, query column, rows affected, control value) in."
         },
         "baseline": {
           "type": "string"
         },
         "state": {
           "type": "string",
-          "description": "assert_element: required control state — enabled|disabled|selected|checked|unchecked."
+          "description": "assert_element: required control state — enabled|disabled|selected|checked|unchecked. assert_uihook: enabled|disabled|visible|hidden|selected|unselected."
         },
         "equals": {
           "type": "string",
-          "description": "assert_element: the control's value (or name) must equal this exactly. assert_sql: the checked column's value must equal this exactly."
+          "description": "assert_element: the control's value (or name) must equal this exactly. assert_sql / assert_uihook: the checked column/control value must equal this exactly. assert_uihook with rows:true: at least one row's cell must equal this exactly."
         },
         "contains": {
           "type": "string",
-          "description": "assert_element: the control's value (or name) must contain this substring. assert_sql: the checked column's value must contain this substring."
+          "description": "assert_element: the control's value (or name) must contain this substring. assert_sql / assert_uihook: the checked column/control value must contain this substring. assert_uihook with rows:true: at least one row's cell must contain this substring — e.g. confirming a name search actually returned a matching row, not just that the grid exists."
         },
         "buttons": {
           "$ref": "#/$defs/StringList",
@@ -471,7 +560,8 @@
           "type": "string"
         },
         "value": {
-          "type": "string"
+          "type": "string",
+          "description": "assert_dom: .value must equal this. uihook_set: the value to write."
         },
         "attr": {
           "type": "string"
@@ -499,10 +589,19 @@
         },
         "rowCount": {
           "type": "integer",
-          "description": "assert_sql: the query must return exactly this many rows."
+          "description": "assert_sql: the query must return exactly this many rows. assert_uihook: the list/grid control's RowCount must equal this exactly (or, with rows:true, the actual number of rows fetched must equal this exactly)."
+        },
+        "rows": {
+          "type": "boolean",
+          "description": "assert_uihook: evaluate equals/contains/rowCount against the target list/grid's full row/column data (every cell's display text, via UiHooks' rows op) instead of the target's single aggregate Value. Use this to assert a search actually returned a row matching some text, not just that the control exists."
         },
         "id": {
           "type": "string"
+        },
+        "indices": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "description": "uihook_select_rows: zero-based row indices to select (replaces the current selection). Empty/omitted clears the selection."
         },
         "human": {
           "type": "string"
@@ -741,6 +840,23 @@
         "server"
       ]
     },
+    "UiHooksConfig": {
+      "properties": {
+        "pipe": {
+          "type": "string",
+          "description": "Pipe name matching UIHOOKS_PIPE_NAME on the app under test (e.g. \"VisualCasino.UiHooks\"), not the full \\\\.\\pipe\\ path. Supports ${var} interpolation."
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "description": "How long to wait for the pipe to appear (default 30s)."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "pipe"
+      ]
+    },
     "Duration": {
       "oneOf": [
         {
@@ -837,6 +953,10 @@
         "database": {
           "$ref": "#/$defs/Database",
           "description": "Optional direct SQL connection for query_sql/execute_sql/assert_sql commands."
+        },
+        "uihooks": {
+          "$ref": "#/$defs/UiHooksConfig",
+          "description": "Optional UiHooks named-pipe connection for uihook_click/uihook_set/uihook_get/uihook_select_rows/uihook_focus_window/uihook_close_window/assert_uihook commands."
         },
         "ai": {
           "$ref": "#/$defs/AI",
@@ -1071,11 +1191,15 @@
             },
             "xpath": {
               "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "description": "uihook_click/uihook_set/uihook_get/uihook_select_rows/assert_uihook: the target control's Id or Path, from a saved crawl tree (uitest crawl) or a live snapshot/list pipe call."
             }
           },
           "additionalProperties": false,
           "type": "object",
-          "description": "A point {x,y}, a window {window|process|class}, or a rectangle {rect}."
+          "description": "A point {x,y}, a window {window|process|class}, a rectangle {rect}, or a uihooks control {id}."
         }
       ],
       "description": "Where the action applies or what to capture."

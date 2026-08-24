@@ -16,6 +16,9 @@ import (
 // one kill → relaunch → recoverSteps → beforeEach cycle and a single retry
 // before the failure is recorded. Otherwise case-level retries apply.
 func (r *Runner) runCase(ctx context.Context, tc *session.TestCase) result.Case {
+	r.curCase = tc.ID
+	defer func() { r.curCase = "" }()
+
 	cr := r.runCaseOnce(ctx, tc)
 	if cr.Status == result.StatusPassed {
 		return cr

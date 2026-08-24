@@ -65,6 +65,13 @@ type Target struct {
 	// window genuinely does not exist yet.
 	Exact bool `yaml:"exact"`
 
+	// UiHooks form: { id }. Used by uihook_click/uihook_set/uihook_get/
+	// uihook_select_rows/assert_uihook — the exact Id or Path from a saved
+	// crawl tree (internal/core/crawl) or a live snapshot/list pipe call. A
+	// separate field from Command.ID (used for labelling on assert entries)
+	// since the two can appear on the same assert_uihook entry at once.
+	ID string `yaml:"id"`
+
 	// Web / DOM form: { selector } or { xpath }.
 	// Used by mouse_click and type_text to route to the browser driver instead
 	// of the desktop Win32 driver.
