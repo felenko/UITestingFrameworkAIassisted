@@ -78,6 +78,7 @@ func (a *app) serve() (string, error) {
 	mux.HandleFunc("/crawl/result", a.guarded(a.handleCrawlResult))
 	mux.HandleFunc("/crawl/list", a.guarded(a.handleCrawlList))
 	mux.HandleFunc("/crawl/rows", a.guarded(a.handleCrawlRows))
+	mux.HandleFunc("/session/coverage", a.guarded(a.handleSessionCoverage))
 	mux.HandleFunc("/art/", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		base := a.outDir

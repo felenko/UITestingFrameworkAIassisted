@@ -27,6 +27,8 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
 .chip.passed{background:rgba(46,204,113,.15);color:var(--pass)}
 .chip.failed{background:rgba(231,76,60,.15);color:var(--fail)}
 .chip.error{background:rgba(230,126,34,.15);color:var(--error)}
+.folder-head.covered{background:rgba(46,204,113,.15);border-radius:4px}
+.folder-head.partial-covered{background:rgba(230,126,34,.12);border-radius:4px}
 .chip.skipped{background:rgba(127,140,141,.15);color:var(--skip)}
 .tag{background:var(--panel2);border:1px solid var(--border);color:var(--muted);font-size:11px;padding:2px 8px;border-radius:999px;margin-left:6px}
 .tree .case{border-left:2px solid var(--border);padding:4px 0 4px 12px;margin:6px 0}
@@ -54,8 +56,16 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
 .count.passed b{color:var(--pass)}.count.failed b{color:var(--fail)}.count.errors b{color:var(--error)}
 .progress{height:8px;background:var(--panel2);border-radius:999px;overflow:hidden;margin:8px 0}
 .progress>div{height:100%;background:var(--accent);width:0;transition:width .3s}
-.caselist .ci{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
-.caselist .ci .nm{flex:1}
+.caselist .ci{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;cursor:pointer;user-select:none}
+.caselist .ci:hover{border-color:var(--accent)}
+.caselist .ci.sel{border-color:var(--accent);background:rgba(74,158,255,.14);box-shadow:inset 3px 0 0 var(--accent)}
+.caselist .ci .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Sticky "Current Session" row — clears the per-case filter without scrolling
+   back up through a long case list. */
+.caselist .ci-all{position:sticky;top:0;z-index:2;background:var(--panel);font-weight:600}
+.caselist .ci-all .nm{color:var(--muted)}
+.caselist .ci-all .chip{background:rgba(74,158,255,.14);color:var(--accent)}
+.caselist .ci-all.sel .nm{color:var(--text)}
 .shot img{width:100%;border:1px solid var(--border);border-radius:8px;background:#000}
 .feed .af{border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;background:var(--panel2)}
 .feed .af.failed{border-color:var(--fail)}.feed .af.error{border-color:var(--error)}
@@ -64,6 +74,12 @@ code{font-family:ui-monospace,Consolas,monospace;color:var(--muted)}
 .cmp h5{margin:0 0 4px;font-size:10px;text-transform:uppercase;color:var(--muted)}
 .cmp img{width:100%;border:1px solid var(--border);border-radius:6px;background:#000}
 .log{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted);background:#0b0d11;border:1px solid var(--border);border-radius:8px;padding:10px;height:220px;overflow:auto;white-space:pre-wrap}
+.log .ln{display:block}
+.hid{display:none !important}
+/* Per-case filter badge in the Log / Assertions card headers. */
+.card h3 .fnote{font-size:11px;font-weight:600;color:var(--accent);text-transform:none;letter-spacing:0;margin-left:8px}
+.card h3 .fnote button{background:transparent;color:var(--accent);border:0;padding:0 2px;font-size:12px;font-weight:700;cursor:pointer}
+.empty-note{color:var(--muted);font-size:12px;padding:6px 2px}
 .active{font-size:13px}
 /* Mode toggle */
 .mode-toggle{display:flex;gap:4px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:3px}
@@ -378,13 +394,13 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
       <div class="live-body">
         <!-- Left: scrollable case list + live screenshot -->
         <div class="live-left">
-          <div class="card"><h3 style="margin-top:0">Cases</h3><div class="caselist" id="caseList"></div></div>
+          <div class="card"><h3 style="margin-top:0">Cases <span class="muted" style="font-size:11px;font-weight:400">— click to filter</span></h3><div class="caselist" id="caseList"></div></div>
           <div class="card shot"><h3 style="margin-top:0">Live screenshot</h3><img id="liveShot" alt="(waiting…)"></div>
         </div>
         <!-- Right: log (top, fixed height) + assertions (below, scrollable) -->
         <div class="live-right">
-          <div class="card live-log-card"><h3 style="margin-top:0">Log</h3><div class="log" id="log"></div></div>
-          <div class="card live-feed-card"><h3 style="margin-top:0">Assertions</h3><div id="feed"></div></div>
+          <div class="card live-log-card"><h3 style="margin-top:0">Log<span class="fnote hid" id="logFilterNote"></span></h3><div class="log" id="log"></div></div>
+          <div class="card live-feed-card"><h3 style="margin-top:0">Assertions<span class="fnote hid" id="feedFilterNote"></span></h3><div id="feed"></div></div>
         </div>
       </div>
     </div>
@@ -441,6 +457,9 @@ button.dbg-del{background:rgba(231,76,60,.15);color:var(--fail);border:1px solid
       <button class="ghost" onclick="crawlSearchPrev()" title="Previous match (Shift+Enter)">◂</button>
       <button class="ghost" onclick="crawlSearchNext()" title="Next match (Enter)">▸</button>
       <span class="muted" id="crawlSearchCount"></span>
+      <button class="ghost" onclick="crawlLoadCoverage()" title="Highlight controls the loaded session's steps/asserts touch">✓ Coverage</button>
+      <button class="ghost hidden" id="btnCrawlClearCoverage" onclick="crawlClearCoverage()">Clear coverage</button>
+      <span class="muted" id="crawlCoverageSummary"></span>
     </div>
     <div id="crawlTree" class="tree"></div>
   </section>
@@ -779,6 +798,7 @@ function startRunWith(cases){
   document.getElementById('caseList').innerHTML='';
   document.getElementById('feed').innerHTML='';
   document.getElementById('log').textContent='';
+  caseFilter='';ensureAllRow();applyCaseFilter();
   document.getElementById('activeStep').textContent='—';
   document.getElementById('liveBanner').innerHTML='<span class="chip running">running</span>';
   refreshCounts();
@@ -890,12 +910,78 @@ function doOpenReport(){window.openReport().catch(e=>logline('open report failed
 function openFolder(){window.openOutputDir().catch(e=>logline('open folder failed: '+e));}
 
 let caseEls={};
+// caseFilter is the case whose assertions + log lines are shown on the Live
+// tab. '' means "the whole session". It is cleared from the sticky
+// "Current Session" row pinned to the top of the case list (or with Esc), so
+// clearing never requires scrolling back up through a long run.
+let caseFilter='';
+
+// ensureAllRow keeps the sticky "Current Session" row as the case list's first
+// child, including after the list is rebuilt for a new run.
+function ensureAllRow(){
+  const list=document.getElementById('caseList');
+  let all=document.getElementById('ciAll');
+  if(!all){
+    all=document.createElement('div');all.id='ciAll';all.className='ci ci-all sel';
+    all.title='Show assertions and logs for the whole session';
+    all.innerHTML='<span class="chip">all</span><span class="nm">Current Session</span><span class="dur muted"></span>';
+    all.onclick=()=>selectCase('');
+  }
+  if(list.firstChild!==all)list.prepend(all);
+  const n=Object.keys(caseEls).length;
+  all.querySelector('.dur').textContent=n?(n+(n===1?' case':' cases')):'';
+  return all;
+}
 function caseEl(id){
   if(caseEls[id])return caseEls[id];
-  const d=document.createElement('div');d.className='ci';
+  ensureAllRow();
+  const d=document.createElement('div');d.className='ci';d.dataset.case=id;
+  d.title='Show only '+id;
   d.innerHTML=`<span class="chip pending">pending</span><span class="nm">${esc(id)}</span><span class="dur muted"></span>`;
-  document.getElementById('caseList').appendChild(d);caseEls[id]=d;return d;
+  d.onclick=()=>selectCase(id);
+  document.getElementById('caseList').appendChild(d);caseEls[id]=d;
+  if(caseFilter)d.classList.toggle('sel',id===caseFilter);
+  ensureAllRow(); // refresh the row's case count
+  return d;
 }
+// selectCase narrows the Assertions and Log panes to one case ('' = session).
+function selectCase(id){caseFilter=id||'';applyCaseFilter();}
+function applyCaseFilter(){
+  const f=caseFilter;
+  const all=document.getElementById('ciAll');
+  if(all)all.classList.toggle('sel',!f);
+  for(const id of Object.keys(caseEls))caseEls[id].classList.toggle('sel',id===f);
+  let shownA=0,shownL=0;
+  document.querySelectorAll('#feed .af').forEach(el=>{
+    const hit=!f||el.dataset.case===f;el.classList.toggle('hid',!hit);if(hit)shownA++;
+  });
+  document.querySelectorAll('#log .ln').forEach(el=>{
+    const hit=!f||el.dataset.case===f;el.classList.toggle('hid',!hit);if(hit)shownL++;
+  });
+  setEmptyNote('feed',!!f&&shownA===0,'No assertions for '+f+' yet.');
+  setEmptyNote('log',!!f&&shownL===0,'No log lines for '+f+' yet.');
+  for(const nid of ['logFilterNote','feedFilterNote']){
+    const n=document.getElementById(nid);if(!n)continue;
+    n.classList.toggle('hid',!f);
+    if(f)n.innerHTML=`&mdash; ${esc(f)} <button title="Show the whole session (Esc)" onclick="selectCase('')">&#10005;</button>`;
+  }
+  const l=document.getElementById('log');if(l)l.scrollTop=l.scrollHeight;
+}
+// setEmptyNote shows/hides a "nothing here for this case" placeholder.
+function setEmptyNote(containerId,show,text){
+  const c=document.getElementById(containerId);if(!c)return;
+  let n=c.querySelector(':scope > .empty-note');
+  if(!show){if(n)n.remove();return;}
+  if(!n){n=document.createElement('div');n.className='empty-note';c.appendChild(n);}
+  n.textContent=text;
+}
+function clearEmptyNote(id){setEmptyNote(id,false,'');}
+// Esc also clears the filter; the sticky row is the discoverable way.
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape'||!caseFilter||currentSection!=='live')return;
+  if(document.querySelector('.rv-lightbox.show'))return;
+  selectCase('');
+});
 function setCaseChip(id,status,dur){const d=caseEl(id);const c=d.querySelector('.chip');c.className='chip '+status;c.textContent=status;
   if(dur)d.querySelector('.dur').textContent=dur+'ms';}
 
@@ -976,7 +1062,7 @@ window.uitestEvent=function(e){
       refreshCounts();
       finishRun(e.status);break;
     case 'log':
-      if(e.level!=='debug'&&e.level!=='trace')logline('['+e.level+'] '+e.message);
+      if(e.level!=='debug'&&e.level!=='trace')logline('['+e.level+'] '+e.message,e.caseId);
       if(e.level==='error'&&e.message){
         if(e.message.includes('environment check')||e.message.includes('failed to launch')||e.message.includes('preparing output'))
           document.getElementById('liveBanner').innerHTML='<span class="banner fail">● '+esc(e.message)+'</span>';
@@ -1002,7 +1088,9 @@ window.uitestReport=function(reportPath,outDir,live){
 
 function addAssert(e){
   const d=document.createElement('div');d.className='af '+e.status;
-  d.innerHTML=`<span class="chip ${e.status}">${e.status}</span>
+  if(e.caseId)d.dataset.case=e.caseId;
+  if(caseFilter&&(e.caseId||'')!==caseFilter)d.classList.add('hid');
+  d.innerHTML=`<span class="chip ${e.status}">${e.status}</span> <span class="muted">${esc(e.caseId||'')}</span>
     <div class="q">Q: ${esc(e.question||'')} <span class="muted">— expect ${esc(e.expect||'yes')}</span></div>
     <div class="muted">AI: ${esc((e.rawAnswer||'').replace(/\n/g,' ').slice(0,160))} → verdict ${e.verdict}</div>
     <div class="cmp">
@@ -1010,6 +1098,7 @@ function addAssert(e){
       <div><h5>actual</h5>${e.actualPath?`<img src="/art/${esc(e.actualPath)}">`:'<div class="muted">—</div>'}</div>
     </div>`;
   document.getElementById('feed').prepend(d);
+  if(!d.classList.contains('hid'))clearEmptyNote('feed');
 }
 // refreshCounts derives the tallies from the current run's per-case status
 // (last status wins), so it is idempotent — duplicate case.finished events
@@ -1050,7 +1139,18 @@ function finishRun(status){
   document.getElementById('btnRerunFailed').disabled=!anyFailed;
   logline('finished: '+status);
 }
-function logline(s){const l=document.getElementById('log');l.textContent+=s+'\n';l.scrollTop=l.scrollHeight;}
+// logline appends one log line. caseId (carried by runner log events) tags the
+// line so the Log pane can be narrowed to a single case; untagged lines are
+// session-level and show only when no case is selected.
+function logline(s,caseId){
+  const l=document.getElementById('log');
+  const d=document.createElement('div');d.className='ln';
+  if(caseId)d.dataset.case=caseId;
+  d.textContent=s;
+  if(caseFilter&&(caseId||'')!==caseFilter)d.classList.add('hid');
+  else if(caseFilter)clearEmptyNote('log');
+  l.appendChild(d);l.scrollTop=l.scrollHeight;
+}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
 function updateOvBanner(){
@@ -1863,6 +1963,77 @@ function renderCrawlResult(result){
   crawlSearchReset();
 }
 
+// Coverage: highlight crawl-tree controls a loaded YAML session's steps/
+// asserts touch (static text match against /session/coverage — see
+// cmd/uitest-gui/coverage.go for exactly what counts as a match and why).
+// Applied as a class toggle over the tree's own data-control-id/-value
+// attributes (set once at render time in renderControlNode) rather than
+// re-rendering, so it can be re-run cheaply after loading a different
+// session without touching the crawl tree itself.
+async function crawlLoadCoverage(){
+  const summaryEl=document.getElementById('crawlCoverageSummary');
+  summaryEl.textContent='Loading coverage…';
+  try{
+    const r=await fetch('/session/coverage');
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok||j.error)throw new Error(j.error||('HTTP '+r.status));
+    applyCoverage(j);
+  }catch(e){summaryEl.textContent='Coverage failed: '+(e&&e.message?e.message:e);}
+}
+
+// applyCoverage paints every matched control's own head green, then rolls
+// coverage up through ancestor folders (both control folders and the screen
+// folders renderScreen wraps them in) so a collapsed branch still shows
+// something: fully green when every control beneath it is covered, amber
+// when only some are — otherwise a covered leaf ten levels deep is invisible
+// until every ancestor is manually expanded.
+function applyCoverage(cov){
+  const exact=new Set(cov.exact||[]);
+  const byName=new Set(cov.byName||[]);
+  document.querySelectorAll('#crawlTree .folder-head').forEach(h=>h.classList.remove('covered','partial-covered'));
+
+  function aggregate(folderEl){
+    const head=folderEl.querySelector(':scope > .folder-head');
+    let total=0,covered=0;
+    const id=head&&head.dataset.controlId;
+    const val=head&&head.dataset.controlValue;
+    if(id||val){
+      total=1;
+      if((id&&exact.has(id))||(val&&byName.has(val)))covered=1;
+    }
+    const kids=folderEl.querySelector(':scope > .folder-children');
+    if(kids)for(const kid of kids.children){
+      if(!kid.classList||!kid.classList.contains('folder'))continue;
+      const [t,c]=aggregate(kid);
+      total+=t;covered+=c;
+    }
+    if(head&&total>0){
+      if(covered===total)head.classList.add('covered');
+      else if(covered>0){
+        head.classList.add('partial-covered');
+        head.title=covered+' / '+total+' control(s) covered in this branch';
+      }
+    }
+    return [total,covered];
+  }
+
+  let grandTotal=0,grandCovered=0;
+  document.querySelectorAll('#crawlTree > .folder').forEach(top=>{
+    const [t,c]=aggregate(top);
+    grandTotal+=t;grandCovered+=c;
+  });
+  document.getElementById('crawlCoverageSummary').textContent=
+    grandCovered+' / '+grandTotal+' control(s) covered by the loaded session'+
+    (exact.size||byName.size?'':' (session has no id/automationId/find targets)');
+  document.getElementById('btnCrawlClearCoverage').classList.remove('hidden');
+}
+
+function crawlClearCoverage(){
+  document.querySelectorAll('#crawlTree .covered,#crawlTree .partial-covered').forEach(el=>el.classList.remove('covered','partial-covered'));
+  document.getElementById('crawlCoverageSummary').textContent='';
+  document.getElementById('btnCrawlClearCoverage').classList.add('hidden');
+}
+
 // Search over the *rendered* tree rather than re-walking the raw crawl.Result
 // data: every piece of text a user would want to search (screen breadcrumb,
 // control id, inferred label, value, type name) is already baked into each
@@ -1996,6 +2167,15 @@ function renderControlNode(node,container,screenKids,attached,screenSnapshot,scr
     primary=idLabel;
     secondary='';
   }
+  // Coverage matching (applyCoverage): controlId compares against a loaded
+  // session's uihook target.id / uia.automationId — UiHooks assigns Id from
+  // the same WinForms .Name/WPF x:Name a UIA automationId is normally
+  // derived from, so this is usually an exact match, not a guess. controlValue
+  // is the fuzzier fallback for uia.name matches (accessible name text, not
+  // an id) — the inferred label if there is one, else the control's own value.
+  if(node.Id)head.dataset.controlId=node.Id;
+  const matchName=node.label||rawValue;
+  if(matchName)head.dataset.controlValue=matchName;
   head.innerHTML=`<span class="fc-toggle">${kids.length?'▸':' '}</span>`+
     `<span class="folder-name"><b>${esc(primary)}</b> <span class="muted">${esc(shortType(node.TypeName))}</span>${secondary}</span> `+
     `<span class="fcount">${badges.join(' ')}</span>`;

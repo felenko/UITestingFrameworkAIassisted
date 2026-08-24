@@ -20,8 +20,8 @@ import (
 // independent of any loaded YAML session. State lives in the crawl* fields on
 // app (bridge.go), following the same "independent of the active run"
 // convention Review Results uses. Crawl results are saved under a fixed
-// per-user directory (crawlStoreDir), not the run's outDir, since a crawl
-// isn't tied to any session.
+// directory next to the running binary (crawlStoreDir), not the run's
+// outDir, since a crawl isn't tied to any session.
 // --------------------------------------------------------------------------
 
 // crawlStoreDir is the base dir passed to crawl.Save/crawl.Load for
@@ -29,8 +29,17 @@ import (
 // itself appends a "crawls" subfolder (same convention the CLI uses under
 // its --out dir), so this must NOT already end in "crawls" — it did once,
 // producing a double-nested crawls/crawls/*.json on disk.
+//
+// Resolved relative to the running executable (not %APPDATA%) so crawl
+// output stays inside the repo checkout next to the uitest binaries,
+// portable across machines/checkouts instead of accumulating in a per-user
+// profile folder.
 func crawlStoreDir() string {
-	return filepath.Join(os.Getenv("APPDATA"), "uitest")
+	dir := "."
+	if exe, err := os.Executable(); err == nil {
+		dir = filepath.Dir(exe)
+	}
+	return filepath.Join(dir, "crawl-store")
 }
 
 // crawlFilesGlob matches saved crawl JSON files under crawlStoreDir.
